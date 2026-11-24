@@ -10,6 +10,7 @@ from collections import deque
 from pathlib import Path
 
 from maatactics.domain import TacticsError
+from maatactics.observers.pause import observe_pause
 from maatactics.roster import normalize_operators
 
 from .abi import MaaCoreABI
@@ -57,6 +58,7 @@ class NativeDriver:
             user_dir,
             expected_resource_sha256=resource_pin,
             startup_client_type=profile.get("startup_client_type"),
+            guard_roster=bool(profile.get("roster_account")),
         )
         for key, value in ((2, profile.get("touch_mode", "maatouch")), (5, "0"), (3, "0")):
             if not self.api.lib.AsstSetInstanceOption(self.api.handle, key, value.encode()):
@@ -100,8 +102,9 @@ class NativeDriver:
             "provenance": "external_runtime_contract_verified_not_source_attested",
             "battle_abi_version": self.api.battle_abi_version,
             "hybrid_abi_version": self.api.hybrid_abi_version,
+            "input_guard_version": self.api.input_guard_version,
             "resource_profile": getattr(self.api, "resource_profile", "full"),
-            "operator_roster_scan": self.api.resource_profile == "full",
+            "operator_roster_scan": self.api.roster_input_guard,
             "resource_manifest_sha256": getattr(self.api, "resource_manifest_sha256", None),
             "battle_features": self.api.battle_context().get("features", [])
             if self.api.battle_abi_version
@@ -164,7 +167,29 @@ class NativeDriver:
             "height": stage["height"],
         }
 
-    def toggle_battle_pause(self) -> dict:
+    def _guarded_frame(self) -> tuple[bytes, dict]:
+        if self.api.input_guard_version != 1:
+            raise TacticsError(
+                "INPUT_GUARD_UNAVAILABLE", "Rebuild the battle runtime before acting"
+            )
+        png = self.capture()
+        return png, self.api.observe(png)["vision"]
+
+    def _require_exercise(self, error_code: str) -> None:
+        png, vision = self._guarded_frame()
+        if vision.get("exercise_formation") is not True or observe_pause(png)["state"] != "unknown":
+            raise TacticsError(error_code, "A verified exercise formation is required")
+
+    def toggle_battle_pause(self, expected_state: str) -> dict:
+        png, vision = self._guarded_frame()
+        if (
+            expected_state not in {"running", "paused"}
+            or vision.get("verified_battle_hud") is not True
+            or observe_pause(png)["state"] != expected_state
+        ):
+            raise TacticsError(
+                "BATTLE_STATE_UNKNOWN", "The pause control state changed before input"
+            )
         with self.gate:
             self._check_cancelled()
             call_id = self.api.lib.AsstAsyncClick(self.api.handle, 1200, 50, 0)
@@ -172,14 +197,27 @@ class NativeDriver:
         return {"input_execution": "confirmed", "controller_acknowledged": True}
 
     def execute(self, action: dict) -> dict:
+        png, vision = self._guarded_frame()
+        if (
+            vision.get("verified_battle_hud") is not True
+            or observe_pause(png)["state"] != "running"
+        ):
+            raise TacticsError("BATTLE_STATE_UNKNOWN", "A verified running battle is required")
         return self._run_task("SingleStep", action_params(action))
 
     def toggle_battle_speed(self, target: int) -> dict:
+        _, vision = self._guarded_frame()
+        speed = vision.get("battle_speed")
+        if vision.get("verified_battle_hud") is not True or speed not in (1, 2):
+            raise TacticsError("BATTLE_STATE_UNKNOWN", "Battle speed changed or is unreadable")
+        if speed == target:
+            return {"input_execution": "not_required", "input_issued": False}
         params = action_params({"type": "SpeedUp"})
         params["details"]["absolute_speed"] = target
         return self._run_task("SingleStep", params)
 
     def start_battle(self) -> dict:
+        self._require_exercise("BATTLE_START_PRECONDITION")
         # Match the upstream exercise-start template; never invoke medicine handling.
         if self.api.battle_abi_version:
             stage = self.api.battle_context().get("stage_name")
@@ -191,7 +229,23 @@ class NativeDriver:
     def start_game(self, params: dict) -> dict:
         if self.api.resource_profile != "full":
             raise TacticsError("CAPABILITY_UNSUPPORTED", "StartUp requires a full MaaCore runtime")
-        result = self._run_task("StartUp", params)
+        if params["require_home"]:
+            self._require_screen(
+                "Home",
+                "Home",
+                "The running client must be on its home screen before startup",
+                error_code="STARTUP_PRECONDITION",
+            )
+            if "account_name" not in params:
+                return {
+                    "native_task_outcome": "completed",
+                    "game_effect": "verified",
+                    "home_verified": True,
+                    "input_execution": "not_required",
+                    "client_type": params["client_type"],
+                }
+        task_params = {key: params[key] for key in ("client_type", "account_name") if key in params}
+        result = self._run_task("StartUp", {**task_params, "start_game_enabled": False})
         self._require_screen(
             "Home",
             "Home",
@@ -210,6 +264,9 @@ class NativeDriver:
     def execute_copilot(
         self, document: dict, formation: bool, on_event, hybrid: bool = False
     ) -> dict:
+        if formation:
+            raise TacticsError("CAPABILITY_UNSUPPORTED", "Prepare the exercise squad manually")
+        self._require_exercise("COPILOT_START_PRECONDITION")
         if hybrid and not self.api.hybrid_abi_version:
             raise TacticsError("CAPABILITY_UNSUPPORTED", "Runtime has no hybrid control ABI")
         if self.api.battle_abi_version:
@@ -241,6 +298,8 @@ class NativeDriver:
     def scan_operator_roster(self) -> dict:
         if self.api.resource_profile != "full":
             raise TacticsError("CAPABILITY_UNSUPPORTED", "OperBox requires a full MaaCore runtime")
+        if not self.api.roster_input_guard:
+            raise TacticsError("INPUT_GUARD_UNAVAILABLE", "OperBox requires the roster input guard")
         self._require_screen("Home", "Home", "Open the game home screen before scanning")
         # OperBox itself ignores navigation failure, so check the list before it can swipe.
         self._require_screen(
@@ -276,6 +335,12 @@ class NativeDriver:
                 effect_may_have_occurred=True,
                 details={"native_task_outcome": result["native_task_outcome"]},
             ) from error
+        self._require_screen(
+            "OperBoxRoleTab",
+            "OperBoxRoleTab",
+            "The operator list was lost during the scan",
+            effect_may_have_occurred=True,
+        )
         return {"native_task_outcome": result["native_task_outcome"], "operators": operators}
 
     def _require_screen(
@@ -418,7 +483,7 @@ def _serve(connection, directory: Path) -> None:
                 elif command == "execute":
                     value = driver.execute(arguments["action"])
                 elif command == "toggle_battle_pause":
-                    value = driver.toggle_battle_pause()
+                    value = driver.toggle_battle_pause(arguments["expected_state"])
                 elif command == "toggle_battle_speed":
                     value = driver.toggle_battle_speed(arguments["target"])
                 elif command == "start_battle":
@@ -490,7 +555,9 @@ def _serve(connection, directory: Path) -> None:
                         elif command == "observe":
                             value = driver.api.observe(request["arguments"]["png"])
                         else:
-                            value = driver.toggle_battle_pause()
+                            value = driver.toggle_battle_pause(
+                                request["arguments"]["expected_state"]
+                            )
                         send({"id": request["id"], "result": value})
                     except TacticsError as error:
                         send({"id": request["id"], "error": error.to_dict()})

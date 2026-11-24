@@ -308,10 +308,10 @@ async def test_resume_reserves_lane_before_game_toggle_or_native_handoff(service
     release = asyncio.Event()
     original = backend.toggle_battle_pause
 
-    async def delayed_toggle():
+    async def delayed_toggle(expected_state):
         entered.set()
         await release.wait()
-        return await original()
+        return await original(expected_state)
 
     backend.toggle_battle_pause = delayed_toggle
     resume = await service.call(

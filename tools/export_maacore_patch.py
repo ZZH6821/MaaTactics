@@ -52,10 +52,24 @@ P6_CHANGED = [
     "src/MaaCore/Config/ResourceLoader.h",
     "src/MaaCore/Task/Interface/CustomTask.cpp",
 ]
+SAFETY_CHANGED = [
+    "include/AsstCaller.h",
+    "src/MaaCore/AsstCaller.cpp",
+    "src/MaaCore/Controller/Controller.cpp",
+    "src/MaaCore/Task/BattleHelper.cpp",
+    "src/MaaCore/Task/Experiment/TacticalBattleTask.cpp",
+    "src/MaaCore/Task/Interface/CopilotTask.cpp",
+    "src/MaaCore/Task/Interface/CustomTask.cpp",
+    "src/MaaCore/Task/Miscellaneous/BattleProcessTask.cpp",
+    "src/MaaCore/Task/ProcessTask.cpp",
+    "src/MaaCore/Vision/Battle/BattlefieldMatcher.cpp",
+    "src/MaaCore/Vision/Battle/BattlefieldMatcher.h",
+]
 PHASES = {
     "p4": ("0001-p4-tactical-context.patch", CHANGED, ADDED),
     "p5": ("0002-p5-hybrid-control.patch", P5_CHANGED, P5_ADDED),
     "p6": ("0003-p6-battle-profile.patch", P6_CHANGED, set()),
+    "safety": ("0004-device-input-safety.patch", SAFETY_CHANGED, set()),
 }
 
 
@@ -137,7 +151,7 @@ def main() -> None:
         manifest["hybrid_abi_version"] = 1
         manifest["requires_patch"] = p4_patch.name
         manifest["requires_patch_sha256"] = hashlib.sha256(p4_patch.read_bytes()).hexdigest()
-    if args.phase == "p6":
+    if args.phase in {"p6", "safety"}:
         manifest.update(
             hybrid_abi_version=1,
             build_configuration="Release",
@@ -146,6 +160,8 @@ def main() -> None:
                 p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in previous_paths
             },
         )
+    if args.phase == "safety":
+        manifest["input_guard_version"] = 1
     (
         args.output / ("manifest.json" if args.phase == "p4" else f"{args.phase}-manifest.json")
     ).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

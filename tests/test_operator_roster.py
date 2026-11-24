@@ -51,19 +51,24 @@ def screen_event(task, task_id):
     return {"message": 20001, "details": {"taskid": task_id, "details": {"task": task}}}
 
 
-def native_driver(events, *, outcome=10002, profile="full", gates=None):
+def native_driver(events, *, outcome=10002, profile="full", gates=None, guard=True):
     driver = NativeDriver.__new__(NativeDriver)
     driver.gate = threading.Lock()
     driver.cancelled = threading.Event()
     driver.api = SimpleNamespace(
         resource_profile=profile,
+        roster_input_guard=guard,
         handle=object(),
         events=queue.Queue(),
-        append=Mock(side_effect=[39, 40, 41]),
+        append=Mock(side_effect=[39, 40, 41, 42]),
         lib=SimpleNamespace(AsstRunning=lambda _: False, AsstStart=lambda _: True),
     )
     if gates is None:
-        gates = [screen_event("Home", 39), screen_event("OperBoxRoleTab", 40)]
+        gates = [
+            screen_event("Home", 39),
+            screen_event("OperBoxRoleTab", 40),
+            screen_event("OperBoxRoleTab", 42),
+        ]
     for task_id in (39, 40):
         for event in gates:
             if event["details"]["taskid"] == task_id:
@@ -72,6 +77,10 @@ def native_driver(events, *, outcome=10002, profile="full", gates=None):
     for event in events:
         driver.api.events.put(event)
     driver.api.events.put({"message": outcome, "details": {"taskid": 41}})
+    for event in gates:
+        if event["details"]["taskid"] == 42:
+            driver.api.events.put(event)
+    driver.api.events.put({"message": 10002, "details": {"taskid": 42}})
     return driver
 
 
@@ -88,6 +97,7 @@ def test_native_scan_commits_only_the_final_owned_records_from_its_task():
         call("Custom", {"task_names": ["Home"]}),
         call("Custom", {"task_names": ["OperBox"]}),
         call("OperBox", {}),
+        call("Custom", {"task_names": ["OperBoxRoleTab"]}),
     ]
     assert result == {
         "native_task_outcome": "completed",
@@ -129,6 +139,25 @@ def test_p6_driver_rejects_scan_before_append():
         driver.scan_operator_roster()
     assert failure.value.code == "CAPABILITY_UNSUPPORTED"
     driver.api.append.assert_not_called()
+
+
+def test_full_driver_without_roster_guard_does_not_start_navigation():
+    driver = native_driver([], guard=False)
+    with pytest.raises(TacticsError) as failure:
+        driver.scan_operator_roster()
+    assert failure.value.code == "INPUT_GUARD_UNAVAILABLE"
+    driver.api.append.assert_not_called()
+
+
+def test_native_scan_rejects_results_when_the_operator_list_was_lost():
+    driver = native_driver(
+        [operbox_event([FANG])],
+        gates=[screen_event("Home", 39), screen_event("OperBoxRoleTab", 40)],
+    )
+    with pytest.raises(TacticsError) as failure:
+        driver.scan_operator_roster()
+    assert failure.value.code == "ROSTER_SCAN_PRECONDITION"
+    assert failure.value.effect_may_have_occurred
 
 
 @pytest.mark.parametrize("home_recognized", [False, True])

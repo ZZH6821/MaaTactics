@@ -7,7 +7,14 @@ from pathlib import Path
 from maatactics.domain import TacticsError
 
 CN_CLIENTS = {"Official", "Bilibili"}
-CLIENT_TYPES = CN_CLIENTS | {"txwy", "YoStarEN", "YoStarJP", "YoStarKR"}
+CLIENT_PACKAGES = {
+    "Official": "com.hypergryph.arknights",
+    "Bilibili": "com.hypergryph.arknights.bilibili",
+    "txwy": "tw.txwy.and.arknights",
+    "YoStarEN": "com.YoStarEN.Arknights",
+    "YoStarJP": "com.YoStarJP.Arknights",
+    "YoStarKR": "com.YoStarKR.Arknights",
+}
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -18,7 +25,7 @@ def startup_settings(profile: dict) -> dict:
     if not isinstance(settings, dict):
         raise TacticsError("STARTUP_CONFIG_INVALID", "Set startup to a TOML table")
     client_type = settings.get("client_type")
-    if not isinstance(client_type, str) or client_type not in CLIENT_TYPES:
+    if not isinstance(client_type, str) or client_type not in CLIENT_PACKAGES:
         raise TacticsError("STARTUP_CONFIG_INVALID", "Set startup.client_type to a MAA client type")
     for key in ("account_name", "emulator_path", "runtime_root", "expected_sha256"):
         if key in settings and (not isinstance(settings[key], str) or not settings[key].strip()):
@@ -71,6 +78,41 @@ async def _adb(executable: Path, *args: str) -> str:
                 pass
             await process.wait()
     return stdout.decode("utf-8", errors="replace").strip() if process.returncode == 0 else ""
+
+
+async def open_game_client(profile: dict, settings: dict) -> bool:
+    """Launch only a stopped client. Return whether it was already running."""
+    adb = Path(profile["adb_path"]).resolve()
+    device = ("-s", profile["address"], "shell")
+    package = CLIENT_PACKAGES[settings["client_type"]]
+    processes = (await _adb(adb, *device, "ps", "-A", "-o", "NAME")).splitlines()
+    if len(processes) < 2 or processes[0].strip() != "NAME":
+        raise TacticsError("STARTUP_PRECONDITION", "Could not verify Android process state")
+    if any(row.strip().partition(":")[0] == package for row in processes[1:]):
+        return True
+    if not settings.get("start_game_enabled", True):
+        raise TacticsError("STARTUP_PRECONDITION", "The configured game client is stopped")
+    result = await _adb(
+        adb,
+        *device,
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "-p",
+        package,
+    )
+    if not result.startswith("Starting:") or any(
+        line.lstrip().startswith(("Error", "Exception", "Warning")) for line in result.splitlines()
+    ):
+        raise TacticsError(
+            "GAME_LAUNCH_FAILED",
+            "Android did not confirm a clean game launch",
+            effect_may_have_occurred=True,
+        )
+    return False
 
 
 async def wait_for_device(profile: dict, settings: dict) -> None:

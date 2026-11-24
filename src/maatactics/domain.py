@@ -89,6 +89,16 @@ class Snapshot:
     native_observation_error: dict[str, Any] | None = None
     analysis_completed_at: str | None = None
 
+    @property
+    def vision(self) -> dict[str, Any]:
+        return (self.native_observation or {}).get("vision", {})
+
+    @property
+    def battle_input_state(self) -> str:
+        if self.vision.get("verified_battle_hud") is True:
+            return self.pause_observation["state"]
+        return "unknown"
+
     def public(self) -> dict[str, Any]:
         prefix = f"maatactics://sessions/{self.session_id}/snapshots/{self.snapshot_id}"
         return {
@@ -106,6 +116,8 @@ class Snapshot:
             "metadata_uri": f"{prefix}.json",
             "age_ms": int((time.monotonic() - self.captured_monotonic) * 1000),
             "pause_observation": self.pause_observation,
+            "battle_input_state": self.battle_input_state,
+            "exercise_formation_verified": self.vision.get("exercise_formation") is True,
             "analysis_completed_at": self.analysis_completed_at,
             "native_observation_error": self.native_observation_error,
         }
@@ -132,6 +144,7 @@ class Session:
     roster_account: str | None = None
 
     def public(self) -> dict[str, Any]:
+        guarded_input = self.runtime_fingerprint.get("input_guard_version") == 1
         return {
             "schema_version": "1.0",
             "session_id": self.session_id,
@@ -148,16 +161,17 @@ class Session:
             "runtime_fingerprint": self.runtime_fingerprint,
             "game_phase": "unknown",
             "capabilities": {
-                "coordinate_actions": True,
+                "coordinate_actions": guarded_input,
                 "structured_vision": self.runtime_fingerprint.get("battle_abi_version", 0) == 1,
                 "persistent_battle_context": self.runtime_fingerprint.get("battle_abi_version", 0)
                 == 1,
-                "named_actions": self.runtime_fingerprint.get("battle_abi_version", 0) == 1,
-                "absolute_speed_control": "absolute_speed"
-                in self.runtime_fingerprint.get("battle_features", []),
+                "named_actions": guarded_input
+                and self.runtime_fingerprint.get("battle_abi_version", 0) == 1,
+                "absolute_speed_control": guarded_input
+                and "absolute_speed" in self.runtime_fingerprint.get("battle_features", []),
                 "automatic_game_effect_verification": False,
-                "game_pause": True,
-                "exercise_start": True,
+                "game_pause": guarded_input,
+                "exercise_start": guarded_input,
                 "game_startup": self.runtime_fingerprint.get("game_startup", False),
                 "supported_state_fields": ["paused"]
                 + (
@@ -175,10 +189,10 @@ class Session:
                 ),
                 "automatic_ready_actions": False,
                 "precise_frame_step": False,
-                "copilot": True,
+                "copilot": guarded_input,
                 "operator_roster_scan": self.roster_account is not None
                 and self.runtime_fingerprint.get("operator_roster_scan", False),
-                "hybrid_control": "hybrid_control_v1"
-                in self.runtime_fingerprint.get("battle_features", []),
+                "hybrid_control": guarded_input
+                and "hybrid_control_v1" in self.runtime_fingerprint.get("battle_features", []),
             },
         }

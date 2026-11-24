@@ -36,8 +36,8 @@ Copy-Item configs/example.toml configs/mumu.local.toml
 
 | 运行时 | 用途 | 配置 |
 | --- | --- | --- |
-| 完整 MAA | 连接、截图、基础 SingleStep、传统 Copilot 和账号干员识别。P0 验收使用 v6.22.0。 | `runtime_root` 指向包含 `MaaCore.dll` 和 `resource/` 的 MAA 安装目录。`expected_sha256` 取下方探针报告。 |
-| P6 `battle-v1` | 已验收的持久战斗上下文、按名技能和撤退、战场结构化观察、绝对倍率和 Copilot 混合接管。 | 本地构建战斗 DLL 并生成国服 1-7 精简资源。设置 DLL 和资源清单的两个 SHA-256。 |
+| 完整 MAA | 连接、截图、游戏唤醒、账号干员识别和离线作业校验。 | `runtime_root` 指向包含 `MaaCore.dll` 和 `resource/` 的 MAA 安装目录。`expected_sha256` 取下方探针报告。 |
+| P6 `battle-v1` | 战斗控制、结构化观察、演习 Copilot 和混合接管。战斗输入要求 `runtime_fingerprint.input_guard_version=1`。 | 构建 `v6.22.0-maatactics-p6.1` 或支持同一安全接口的战斗 DLL，并配置 DLL 和资源清单的 SHA-256。 |
 
 ### 使用完整 MAA
 
@@ -49,7 +49,7 @@ uv run --locked maatactics-probe --runtime-root 'C:\path\to\MAA' --output-dir ar
 
 ### 构建 P6 `battle-v1`
 
-Windows x64 实测工具链为 Visual Studio 2026 C++ 和 CMake 4.4.5。构建脚本会从固定 MaaCore 提交导出源码，应用三层补丁并校验 MaaUtils 和 MaaDeps。下列命令在源码目录执行，构建和缓存都位于 Git 忽略的 `build/`。
+Windows x64 实测工具链为 Visual Studio 2026 C++ 和 CMake 4.4.5。构建脚本会从固定 MaaCore 提交导出源码，应用战斗和输入安全补丁并校验 MaaUtils 和 MaaDeps。下列命令在源码目录执行，构建和缓存都位于 Git 忽略的 `build/`。
 
 ```powershell
 $maaCommit = '67478591379d441e25a59156047c3f6163520fb7'
@@ -90,12 +90,12 @@ emulator_args = ['control', '-v', '0', 'launch']
 ```
 
 - `emulator_path` 和 `emulator_args` 用于设备离线时启动模拟器。示例选择 MuMu 12 的第 0 个实例，实例编号和设备配置中的 ADB 地址须对应。设备已运行时可以省略这两项。
-- `start_game_enabled` 默认为 `true`，由 MaaCore 打开客户端。设为 `false` 时，从已打开的客户端继续唤醒。可用 `account_name` 指定 MAA 已保存的登录账号，省略时沿用当前账号。如同时使用干员识别，请让 `roster_account` 对应该账号。
+- `start_game_enabled` 默认为 `true`，允许通过 ADB 打开已确认停止的客户端。设为 `false` 时，要求客户端已在首页。已运行但首页识别失败会返回 `STARTUP_PRECONDITION`，可手动回到首页后重试。可用 `account_name` 指定 MAA 已保存的登录账号，省略时沿用当前账号。`roster_account` 应对应该账号。
 - 设备使用 `battle-v1` 时，在启动配置中额外设置 `runtime_root` 和 `expected_sha256`，分别指向完整 MAA 安装目录和该安装的探针报告中的 `library_sha256`。唤醒使用单独的完整 MaaCore 进程，后续操作沿用设备配置里的 `battle-v1` 会话。设备使用完整 MaaCore 时，可以复用现有运行时。
 
 调用 `start_game`，传入 `device_profile` 和唯一的 `request_id`。工具会在需要时启动模拟器、等待 Android 就绪、执行 MAA `StartUp` 并识别游戏首页。用回执中的 `session_id` 和 `operation_id` 调用 `get_operation`。完成回执中的 `home_verified=true` 表示已识别首页，`result.epoch` 可用于后续截图或绑定关卡。已有同配置的空闲会话会被复用，并清除之前的战斗上下文。默认超时 5 分钟，可用 `timeout_ms` 覆盖，或用 `cancel_operation` 停止此次唤醒。
 
-已在 Windows x64、MuMu 12、国服和完整 MaaCore v6.23.1 上验收。`battle-v1` 配合完整 MaaCore 从关机的模拟器进入首页，完整 MaaCore 也通过了已运行设备的唤醒验证。两种配置均验证了唤醒后截图、绑定 1-7 和同会话再次唤醒时重置战斗上下文。六个客户端的资源加载及 `StartUp` 入队均通过无设备检查。
+旧版唤醒流程已在 Windows x64、MuMu 12、国服和完整 MaaCore v6.23.1 上验收。新增的 Android 启动和首页前置检查通过离线回归，仍待实机复验。
 
 ## MCP 会话操作
 
@@ -108,13 +108,24 @@ emulator_args = ['control', '-v', '0', 'launch']
 
 头像、技能就绪和暂停识别受画面条件影响。暂停状态未知时，服务会拒绝切换。自动释放 Ready 技能和精确过帧的验证进度见 [开发路线图](roadmap.md)。
 
-传统作业通过 `load_copilot` 校验原格式 JSON，`start_copilot` 开始执行，`get_copilot_progress` 查询进度。开始前核对游戏界面和关卡，普通出击可能消耗理智。混合模式使用 `start_copilot(hybrid=true)`，依次通过 `pause_copilot`、`revise_copilot` 和 `resume_copilot` 接管、修订和交还作业。详细契约见 [Copilot 接口](copilot-interface.md)、[战场观察和控制接口](p4-interface.md) 和 [混合控制接口](p5-interface.md)。
+通过 `load_copilot` 校验作业后，手动进入匹配的演习编队，用 `start_copilot` 执行，用 `get_copilot_progress` 查询进度。混合模式使用 `start_copilot(hybrid=true)`，通过 `pause_copilot`、`revise_copilot` 和 `resume_copilot` 接管、修订和交还作业。详细契约见 [Copilot 接口](copilot-interface.md)、[战场观察和控制接口](p4-interface.md) 和 [混合控制接口](p5-interface.md)。
+
+### 设备输入安全
+
+| 风险 | 保障及剩余限制 |
+| --- | --- |
+| 黑屏、弹窗、错页或类似暂停图标 | 战斗操作要求原生 HUD 证据，暂停还核对播放或暂停图标。识别冲突或取图失败时拒绝输入。进入演习要求蓝色演习按钮模板和编队标志，原生点击前再次核对。 |
+| 普通出击、补理智、自动修改编队 | 自动开战只允许演习。Copilot 禁用自动编队、补理智、循环、任意坐标点击和滑动，也拒绝越界动作和伪造位置的作业。演习仍可产生游戏内消耗。 |
+| 错关卡或错账号 | 执行前核对作业关卡与地图绑定及坐标范围。编队截屏可能不显示关卡编号，当前账号也未从干员扫描独立认证，因此调度前仍需人工核对关卡及设备配置中的账号。唤醒只启动所配置的客户端，运行中的客户端需先识别到首页。 |
+| 干员扫描时切换界面 | 每次翻页前核对列表标志，保存前再次确认。守卫无法加载或扫描结束时列表已丢失会拒绝保存。 |
+| 切屏、并发、超时或取消 | 快照和会话版本校验、设备输入互斥、混合检查点和 Worker 内复核缩短误操作窗口。截图与触控间仍可能发生切屏。停止或断开会阻止后续输入并使上下文失效，已经发出的触控无法撤回。 |
+| 运行时或测试工具绕过保障 | 战斗输入要求支持输入安全接口的固定哈希运行时及资源清单。缺少支持时返回 `INPUT_GUARD_UNAVAILABLE`。实机准备脚本只采集屏幕，由操作者手动准备游戏。 |
 
 ## 账号干员识别
 
 在完整 MAA 设备配置中设置 `roster_account = 'main'`。这是本地账号别名，以小写字母或数字开头，之后可用小写字母、数字、下划线和连字符，最多 64 个字符。切换游戏账号时使用相应别名的设备配置。
 
-1. 通过 `connect_device` 连接。回到游戏首页后，用 `get_screenshot` 获取最新截图。MaaCore 会重新识别首页，并在进入未筛选的干员列表后开始翻页。
+1. 通过 `connect_device` 连接。回到游戏首页后，用 `get_screenshot` 获取最新截图。MaaCore 会识别首页、进入未筛选的干员列表，并在每次翻页前重新匹配列表标志。
 2. 用同一会话的 `session_id`、`epoch`、新的 `request_id` 和 5 秒内的 `expected_snapshot_id` 调用 `scan_operator_roster`。用 `get_operation` 等待完成。扫描会翻页并独占设备输入，默认超时 5 分钟。可用 `cancel_operation` 取消。
 3. 用 `get_operator_roster(account_key="main")` 离线读取。UTF-8 JSON 保存在 `data_root/rosters/account-main.json`，包含账号别名、扫描时间、来源、MaaCore 版本以及 `operators`。每个条目包含 `id`、`name`、`rarity`（星级）、`elite`（精英阶段）、`level`（等级）和 `potential`（潜能）。P6 配置可通过同一 `data_root` 读取快照。
 

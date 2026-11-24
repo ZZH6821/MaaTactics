@@ -18,7 +18,7 @@ from maatactics.backends.maacore.resources import PROFILE, file_info
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "native/maacore"
-VERSION = "v6.22.0-maatactics-p6.0"
+VERSION = "v6.22.0-maatactics-p6.1"
 WINDOWS_RUNTIME = (
     "MaaCore.dll",
     "MaaUtils.dll",
@@ -129,7 +129,8 @@ def build(reference: Path, work: Path, cache: Path, cmake: str, jobs: int) -> di
             api.resource_profile,
             api.battle_abi_version,
             api.hybrid_abi_version,
-        ) != (VERSION, PROFILE, 1, 1):
+            api.input_guard_version,
+        ) != (VERSION, PROFILE, 1, 1, 1):
             raise RuntimeError("Installed MaaCore failed ABI smoke test")
         result = {
             "platform": "x64-windows",
@@ -138,6 +139,7 @@ def build(reference: Path, work: Path, cache: Path, cmake: str, jobs: int) -> di
             "profile": api.resource_profile,
             "battle_abi": api.battle_abi_version,
             "hybrid_abi": api.hybrid_abi_version,
+            "input_guard_version": api.input_guard_version,
             "library": {"name": api.library_path.name, **file_info(api.library_path)},
             "runtime_files": files,
             "patches": {

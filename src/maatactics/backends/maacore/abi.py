@@ -10,7 +10,13 @@ from typing import Any
 
 from maatactics.domain import TacticsError
 
-from .resources import MARKER, PROFILE, verify_battle_resources
+from .resources import (
+    MARKER,
+    PROFILE,
+    ROSTER_GUARD_TASK,
+    verify_battle_resources,
+    write_roster_guard,
+)
 from .startup import CN_CLIENTS
 
 CALLBACK = (
@@ -142,6 +148,12 @@ class MaaCoreABI:
                 raise RuntimeError("Unsupported MaaCore resource profile")
             if profile_id == 1:
                 self.resource_profile = PROFILE
+        guard = getattr(self.lib, "AsstTacticalInputGuardVersion", None)
+        self.input_guard_version = 0
+        if guard is not None:
+            guard.argtypes = []
+            guard.restype = ctypes.c_uint32
+            self.input_guard_version = guard()
 
     def _on_callback(self, message: int, details: bytes | None, _arg: int) -> None:
         try:
@@ -157,6 +169,7 @@ class MaaCoreABI:
         *,
         expected_resource_sha256: str | None = None,
         startup_client_type: str | None = None,
+        guard_roster: bool = False,
     ) -> None:
         if startup_client_type and self.resource_profile != "full":
             raise TacticsError("CAPABILITY_UNSUPPORTED", "StartUp requires a full MaaCore runtime")
@@ -187,9 +200,23 @@ class MaaCoreABI:
                 raise TacticsError(
                     "STARTUP_RESOURCES_UNAVAILABLE", "Could not load the client's MAA resources"
                 )
+        self.roster_input_guard = False
+        if guard_roster and self.resource_profile == "full":
+            guard_root = write_roster_guard(user_dir)
+            if not self.lib.AsstLoadResource(str(guard_root.resolve()).encode("utf-8")):
+                raise TacticsError(
+                    "INPUT_GUARD_UNAVAILABLE", "Could not load the roster input guard"
+                )
         self.handle = self.lib.AsstCreateEx(self._callback, None)
         if not self.handle:
             raise RuntimeError("AsstCreateEx returned a null handle")
+        if guard_roster and self.resource_profile == "full":
+            marker = self.append("Custom", {"task_names": [ROSTER_GUARD_TASK]})
+            if marker <= 0 or not self.lib.AsstStop(self.handle):
+                raise TacticsError(
+                    "INPUT_GUARD_UNAVAILABLE", "MaaCore did not install the roster guard"
+                )
+            self.roster_input_guard = True
 
     def append(self, task_type: str, params: dict[str, Any]) -> int:
         if not self.handle:

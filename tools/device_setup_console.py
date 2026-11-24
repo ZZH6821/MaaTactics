@@ -1,4 +1,4 @@
-"""Opt-in, supervised device UI setup for integration tests, separate from MCP actions."""
+"""Capture frames while the operator prepares the game manually for integration tests."""
 
 import argparse
 import json
@@ -42,16 +42,8 @@ def main() -> None:
                 request = json.loads(line)
                 if request.get("quit"):
                     break
-                if "click" in request:
-                    x, y = request["click"]
-                    if not 0 <= x < 1280 or not 0 <= y < 720:
-                        raise ValueError("Expected canonical 1280x720 coordinates")
-                    call_id = driver.api.lib.AsstAsyncClick(driver.api.handle, x, y, 0)
-                    driver.wait_async(call_id)
-                elif request.get("navigate") == "1-7":
-                    driver._run_task("Custom", {"task_names": ["1-7"]})
-                elif not request.get("observe"):
-                    raise ValueError("Only click, observe, navigate=1-7, and quit are supported")
+                if request != {"observe": True}:
+                    raise ValueError("Only observe and quit are supported")
                 with (directory / "events.jsonl").open("a", encoding="utf-8") as events:
                     events.write(
                         json.dumps({"before_frame": str(frame), "request": request}) + "\n"
