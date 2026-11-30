@@ -140,7 +140,12 @@ async def test_validation_failure_preserves_live_worker(service):
     assert result["error"]["code"] == "COPILOT_INVALID"
     assert service.sessions[ref["session_id"]].epoch == 1
     assert backend.stop_count == 0
-    assert not service.copilots[ref["session_id"]]
+    copilot_id = prepare_document(DOCUMENT).copilot_id
+    with pytest.raises(TacticsError) as error:
+        service.read_resource(
+            f"maatactics://sessions/{ref['session_id']}/copilots/{copilot_id}.json"
+        )
+    assert error.value.code == "COPILOT_NOT_FOUND"
 
 
 async def prepare_run(service):

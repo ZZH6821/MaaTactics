@@ -60,7 +60,7 @@
 
 ### PR 5　提取传统 Copilot 用例
 
-- [ ] 将作业加载、隔离校验、文档与进度查询、传统执行归入 Copilot 模块。复用作业模型、Worker 入口和会话操作协调，混合启动与接管由 PR 6 迁移。
+- [x] 将作业加载、隔离校验、文档与进度查询、传统执行归入 Copilot 模块。复用作业模型、Worker 入口和会话操作协调，混合启动与接管由 PR 6 迁移。[Copilot 用例](../src/maatactics/copilot_service.py)
 - **验收时核对**原始文档保留和校验进程隔离。演习编队校验、单文件执行、进度、取消和作业文档 Resource 通过回归，混合模式也通过现有集成测试。[Copilot 回归](../tests/test_copilot.py) · [混合协议回归](../tests/test_hybrid_mcp.py)
 
 ### PR 6　将混合控制接入显式协调接口
