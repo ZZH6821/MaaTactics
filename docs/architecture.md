@@ -1,0 +1,58 @@
+# MaaTactics 现行架构
+
+MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战术动作，服务返回操作回执、截图和识别结果，客户端据此判断战术效果。配置和调用示例见 [使用说明](usage.md)。
+
+## 入口与依赖
+
+`maatactics-mcp` 由 `pyproject.toml` 注册，进入 `server.main()`。`--mock` 注入生成测试画面的 `MockBackend`，供无设备验证。`--config` 从本地 TOML 读取设备配置及 `data_root`，注入 `MaaCoreBackend`。`serve()` 在 stdio 退出时关闭应用服务。 [命令注册](../pyproject.toml) · [MCP 入口](../src/maatactics/adapters/mcp/server.py) · [配置示例](../configs/example.toml)
+
+调用方向为 MCP 适配器 → `TacticsService` → `BattleBackend` 端口 → Mock 或 MaaCore。真实设备路径再经进程间 RPC → `NativeDriver` → `MaaCoreABI` → MaaCore 原生任务与设备控制器。Worker 经 RPC 回传任务结果和进度事件，MCP 进程通过应用服务组织回执。
+
+| 代码 | 当前职责 |
+| --- | --- |
+| [MCP 适配器](../src/maatactics/adapters/mcp/server.py) · [工具 Schema](../src/maatactics/tool-input-schemas.json) | 注册工具及 Resources，校验工具参数结构，转换结构化结果、错误和图像内容。Resource 的归属及缓存有效期由应用服务处理。 |
+| [应用服务](../src/maatactics/application.py) · [领域模型](../src/maatactics/domain.py) | `TacticsService.call()` 分派设备连接与唤醒、战斗与观察、传统 Copilot 和名单请求。服务维护当前会话、操作、截图缓存和输入调度。`Session`、`Operation`、`Snapshot` 分别保存会话状态、操作回执和画面证据。 |
+| [观察模块](../src/maatactics/observers/) | `pause.py` 从 PNG 识别暂停状态，`native.py` 将原生观察合并到结构化战场状态。应用服务保留截图采集时间和分析时间，区分视觉识别、引擎位置估计和动作意图。 |
+| [Copilot 文档](../src/maatactics/copilot.py) · [混合控制](../src/maatactics/hybrid_service.py) · [混合状态](../src/maatactics/hybrid.py) | `copilot.py` 校验原格式 JSON、保留不可变文档并汇总回调进度。`TacticsService` 继承 `HybridSupport`，后者调用服务的会话和调度方法实施交权、修订和恢复。`HybridRun` 保存检查点和计划修订。 |
+| [干员名单](../src/maatactics/roster.py) | `RosterStore` 校验并按本地账号别名原子替换 `data_root/rosters/account-<key>.json`。缺少已保存干员时保留旧记录。应用服务通过 Worker 扫描，通过存储直接离线读取。 |
+| [后端端口](../src/maatactics/ports.py) · [Mock](../src/maatactics/backends/mock.py) · [MaaCore 适配器](../src/maatactics/backends/maacore/backend.py) | `BattleBackend` 定义应用层所需的设备、观察和任务操作。Mock 在进程内生成确定性画面及结果。MaaCore 适配器核对运行库、管理 Worker 生命周期和 RPC，并通过 [启动模块](../src/maatactics/backends/maacore/startup.py) 等待 ADB 就绪和启动指定客户端。 |
+| [Worker](../src/maatactics/backends/maacore/worker.py) · [ABI](../src/maatactics/backends/maacore/abi.py) · [资源校验](../src/maatactics/backends/maacore/resources.py) | Worker 隔离设备会话的原生句柄，通过 `MaaCoreABI` 绑定 C API、加载资源、启动任务并处理回调。加载 `battle-v1` 资源前先核对清单摘要和文件。Copilot 加载使用独立的 [无设备校验进程](../src/maatactics/backends/maacore/copilot_validation.py)，只验证任务能否入队。 |
+
+应用层当前直接使用 MaaCore `params.py` 中的 `tactical_action()`，把部署、技能和撤退转换成 MaaCore 动作字典。`BattleBackend.execute()` 接收该字典，Worker 再用 `action_params()` 封装 SingleStep 参数。 [参数编码](../src/maatactics/backends/maacore/params.py)
+
+## 从 MCP 跟踪一次部署请求
+
+以下是已连接设备、绑定关卡并取得截图后，常规单步 `deploy_operator` 的调用链。混合接管使用后述的原生控制通道。
+
+1. `create_server()` 注册的 `call_tool()` 根据工具 Schema 校验参数，然后调用 `TacticsService.call()`。会话、关卡和画面是否仍可用于输入，在应用服务内判定。 [MCP 适配器](../src/maatactics/adapters/mcp/server.py)
+2. `call()` 检查会话及去重记录、`epoch`、输入执行权、运行时能力和关卡坐标。`expected_snapshot_id` 必须指向当前会话及 `epoch` 的最新截图，且截图年龄至多 5 秒。随后 `_new_operation()` 预留执行权并返回操作回执。后台 `_run()` 在时限内执行，先重新采图确认正在运行的战斗 HUD，再调用 `backend.execute()`。 [操作调度与战术分支](../src/maatactics/application.py)
+3. `MaaCoreBackend.execute()` 经进程间管道发送 `execute` RPC。`worker_main()` 启动的 `_serve()` 将常规命令交给执行线程。`NativeDriver.execute()` 重新取图，核对输入保护版本、战斗 HUD 和运行状态，再用 `_run_task()` 提交 `SingleStep`。 [MaaCore 适配器](../src/maatactics/backends/maacore/backend.py) · [Worker](../src/maatactics/backends/maacore/worker.py)
+4. `MaaCoreABI.append()` 通过 `AsstAppendTask` 入队，Worker 调用 `AsstStart`。原生 `SingleStepBattleProcessTask` 按关卡修订使用实例内的 `TacticalBattleTask`。`battle-v1` 的 `BattleHelper` 在部署拖动及方向拖动前复核战斗画面并检查停止信号。 [C API 绑定](../src/maatactics/backends/maacore/abi.py) · [持久上下文补丁](../native/maacore/patches/0001-p4-tactical-context.patch) · [原生输入保护补丁](../native/maacore/patches/0004-device-input-safety.patch)
+5. Worker 汇总原生任务事件，应用服务保存动作前后截图 ID。客户端以 `get_operation` 查询终态，通过截图 Resource 复核效果。常规单步完成时，回执同时记录 `lifecycle=completed` 和 `game_effect=unknown`。 [操作与 Resource](../src/maatactics/application.py) · [stdio 协议回归](../tests/test_mcp_protocol.py)
+
+## 会话与输入执行权
+
+- 一个服务进程只有一个当前设备会话。`connect_device` 要求先断开非关闭会话。`start_game` 可复用同一设备配置下空闲且支持唤醒的会话，唤醒、扫描、战斗控制、单步动作和 Copilot 共用该会话的输入执行权。 [会话连接](../src/maatactics/application.py)
+- `active_operation_id` 表示前台操作占位，`control_owner` 表示 Agent、Copilot 或交接过程的控制权。新操作还会避开正在取图的读任务及停止流程。同一会话内重复提交相同工具和参数会返回已有回执，复用 `request_id` 提交不同请求会返回 `REQUEST_CONFLICT`。`epoch` 随关卡绑定、上下文失效和混合交权等变化，客户端需按新 `epoch` 重新观察。 [调度与状态](../src/maatactics/application.py) · [会话模型](../src/maatactics/domain.py)
+- 混合 Copilot 在同一 Worker 的原生安全同步点让权。`pause_copilot` 等待原生暂停，确认游戏已暂停才交给 Agent。接管期间单步经 `hybrid_command()` 发往同一原生上下文。应用层仍检查画面，部署、技能或撤退要求游戏处于运行状态。`resume_copilot` 校验检查点、修订、动作序号和最新画面，预留前台操作，确认游戏处于运行状态后再提交原生恢复。 [混合调度](../src/maatactics/hybrid_service.py) · [原生命令补丁](../native/maacore/patches/0002-p5-hybrid-control.patch) · [混合控制接口](p5-interface.md)
+- 设备操作超时、取消或失败时，服务通常调用 `_quiesce()` 停止后端并使战斗上下文失效。`stop_operations` 和 `disconnect_device` 经过串行控制流程取消运行中的任务。Worker 关闭输入接纳并调用 `AsstStop`，断开还会销毁句柄并退出 Worker。清理超时时父进程可终止 Worker。已发出的触控不可撤回，停止也无法代替游戏内暂停。 [应用清理](../src/maatactics/application.py) · [Worker 停止与退出](../src/maatactics/backends/maacore/worker.py) · [父进程回收](../src/maatactics/backends/maacore/backend.py)
+
+## 各层校验
+
+| 位置 | 校验及执行边界 |
+| --- | --- |
+| MCP 与应用服务 | Schema 检查参数类型、必填项和允许的键。应用层检查会话、关卡、界面状态和特定能力。战斗动作及控制、演习开战和 Copilot 启动要求 `input_guard_version=1`。演习启动要求识别到编队画面，暂停和倍率控制在操作后再次采图确认目标。Copilot 文档禁用原始点击、滑动和伪造位置，执行前校验作业关卡及动作坐标。 [输入 Schema](../src/maatactics/tool-input-schemas.json) · [应用校验](../src/maatactics/application.py) · [作业校验](../src/maatactics/copilot.py) |
+| MaaCore 后端与 Worker | 连接前按配置核对运行库 SHA-256，初始化时核对 `battle-v1` 资源。Worker 对普通战术、暂停和倍率、演习开战及 Copilot 启动重新取图复核。暂停点击由 Worker 在确认 HUD 和预期暂停状态后直接调用 `AsstAsyncClick`。唤醒与扫描使用完整运行时的识别任务。已运行客户端须先确认首页，扫描须确认首页和名单列表，并验证 OperBox 最终结果的格式。 [运行库校验](../src/maatactics/backends/maacore/copilot_validation.py) · [Worker 复核](../src/maatactics/backends/maacore/worker.py) |
+| 原生任务与资源 | `battle-v1` 补丁在关键战斗触控前复核 HUD、目标控件或演习按钮，并限制 Copilot 只执行单份手动编队的演习。混合命令在原生上下文核对运行代次及检查点。完整运行时中的名单扫描通过资源覆盖层在每次翻页前识别列表标志，Worker 在返回扫描结果前再次核对列表。 [战斗输入保护](../native/maacore/patches/0004-device-input-safety.patch) · [混合控制补丁](../native/maacore/patches/0002-p5-hybrid-control.patch) · [名单扫描保护](../src/maatactics/backends/maacore/resources.py) |
+
+截图与触控之间仍可能切屏。编队画面可能不显示关卡编号，名单扫描也无法独立认证当前账号。操作前需核对实际关卡和账号。 [设备输入安全](usage.md#设备输入安全)
+
+## 设计与验收记录
+
+设计决策和阶段目标见 [初期实施计划](implementation-plan.md)，历史交付汇总见 [实施状态](implementation-status.md)。后续模块提取及其依赖见 [功能模块化重构计划](modularization-plan.md)。
+
+- [P0 原生契约](validation/p0-maacore-contract.json) · [P1 Mock MCP 阶段记录](implementation-status.md) · [P1 对应的现行协议回归](../tests/test_mcp_protocol.py)
+- [P2 首次实机闭环](validation/p2-first-device-scenario.json) · [P3 传统 Copilot 实机](validation/p3-copilot-scenario.json)
+- [P4 持久上下文与观察](p4-acceptance.md) · [P5 混合控制](p5-acceptance.md) · [P6 精简运行时](p6-acceptance.md)
+
+发布前仍需完成至少十轮独立实机场景和异常场景验证。当前门槛及后续证据要求见 [路线图发布前验收](roadmap.md#发布前验收)。

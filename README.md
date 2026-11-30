@@ -7,6 +7,7 @@ MaaTactics 通过本地 MCP 服务将《明日方舟》的战场观察和战斗�
 ## 文档
 
 - [使用说明](docs/usage.md)
+- [现行架构](docs/architecture.md)
 - [版本更新](docs/changelog.md)
 - [开发路线图](docs/roadmap.md)
 - [实施状态与验收](docs/implementation-status.md)
