@@ -4,7 +4,7 @@ import queue
 import sys
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from mcp.client import Client
@@ -201,6 +201,7 @@ async def service(tmp_path):
         {
             "full": {"full": True, "roster_account": "main"},
             "p6": {"full": False, "roster_account": "main"},
+            "unconfigured": {"full": True},
         },
         data_root=tmp_path,
         capture_interval=0,
@@ -250,7 +251,9 @@ async def test_scan_updates_only_that_account_and_can_be_read_after_mcp_restart(
     receipt = await service.call("scan_operator_roster", args)
     committed = await finish(service, receipt)
     assert committed["lifecycle"] == "completed"
+    assert committed["before_snapshot_id"] == args["expected_snapshot_id"]
     assert committed["result"]["operator_count"] == 2
+    assert committed["result"]["epoch"] == ref["epoch"] + 1
     assert (await service.call("scan_operator_roster", args))["operation_id"] == receipt[
         "operation_id"
     ]
@@ -284,8 +287,11 @@ async def test_scan_updates_only_that_account_and_can_be_read_after_mcp_restart(
         assert bad_key.structured_content["error"]["code"] == "INVALID_ARGUMENT"
 
 
-@pytest.mark.parametrize("lifecycle", ["failed", "cancelled", "timed_out"])
-async def test_unsuccessful_scan_keeps_the_previous_roster(service, lifecycle):
+@pytest.mark.parametrize(
+    ("lifecycle", "result_ready"),
+    [("failed", False), ("cancelled", False), ("cancelled", True), ("timed_out", False)],
+)
+async def test_unsuccessful_scan_keeps_the_previous_roster(service, lifecycle, result_ready):
     previous = service.rosters.save("main", "old", [FANG])
     ref = await connect(service)
     backend = service.backends[ref["session_id"]]
@@ -300,6 +306,9 @@ async def test_unsuccessful_scan_keeps_the_previous_roster(service, lifecycle):
         with pytest.raises(TacticsError) as failure:
             await service.call("get_screenshot", ref)
         assert failure.value.code == "BUSY"
+        if result_ready:
+            # Wake the scan before the stop task runs, with cancellation already requested.
+            backend.release_scan.set()
         cancel = await service.call(
             "cancel_operation",
             {
@@ -314,6 +323,18 @@ async def test_unsuccessful_scan_keeps_the_previous_roster(service, lifecycle):
     assert backend.stop_count > 0
 
 
+async def test_scan_without_completion_metadata_keeps_previous_roster(service, monkeypatch):
+    previous = service.rosters.save("main", "old", [FANG])
+    ref = await connect(service)
+    backend = service.backends[ref["session_id"]]
+    monkeypatch.setattr(
+        backend, "scan_operator_roster", AsyncMock(return_value={"operators": [FANG, JESSICA]})
+    )
+    receipt = await service.call("scan_operator_roster", await scan_args(service, ref))
+    assert (await finish(service, receipt))["lifecycle"] == "failed"
+    assert service.rosters.load("main") == previous
+
+
 async def test_completed_scan_missing_a_known_operator_keeps_previous_roster(service):
     previous = service.rosters.save("main", "old", [JESSICA, FANG])
     ref = await connect(service)
@@ -324,6 +345,32 @@ async def test_completed_scan_missing_a_known_operator_keeps_previous_roster(ser
     assert result["error"]["code"] == "ROSTER_INCOMPLETE"
     assert result["error"]["details"] == {"missing_operator_count": 1}
     assert service.rosters.load("main") == previous
+
+    status = await service.call("get_session_status", {"session_id": ref["session_id"]})
+    assert status["status"] == "needs_reobserve"
+    assert status["active_operation_id"] is None
+    ref["epoch"] = status["epoch"]
+    service.backends[ref["session_id"]].operators = [JESSICA, FANG]
+    receipt = await service.call(
+        "scan_operator_roster", await scan_args(service, ref, request_id="retry")
+    )
+    result = await finish(service, receipt)
+    assert result["lifecycle"] == "completed"
+    assert result["result"]["epoch"] == ref["epoch"] + 1
+
+
+@pytest.mark.parametrize(
+    ("profile", "error_code"),
+    [("full", "STALE_OBSERVATION"), ("unconfigured", "ROSTER_ACCOUNT_UNCONFIGURED")],
+)
+async def test_scan_requires_configured_account_and_fresh_snapshot(service, profile, error_code):
+    ref = await connect(service, profile)
+    args = await scan_args(service, ref)
+    service.frames[args["expected_snapshot_id"]].captured_monotonic -= 6
+    with pytest.raises(TacticsError) as failure:
+        await service.call("scan_operator_roster", args)
+    assert failure.value.code == error_code
+    assert not service.backends[ref["session_id"]].scan_started.is_set()
 
 
 async def test_unsupported_runtime_and_battle_hud_are_refused_before_input(service):

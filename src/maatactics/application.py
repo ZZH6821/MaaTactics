@@ -29,6 +29,7 @@ from maatactics.observers.native import merge_native_observation
 from maatactics.observers.pause import observe_pause
 from maatactics.ports import BattleBackend
 from maatactics.roster import RosterStore
+from maatactics.roster_service import get_operator_roster, scan_operator_roster
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out"}
 TACTICAL = {"deploy_operator", "retreat_operator", "use_skill"}
@@ -105,6 +106,19 @@ class TacticsService(HybridSupport):
         if epoch != session.epoch:
             raise TacticsError("EPOCH_MISMATCH", "The session context has changed; reobserve")
 
+    def _require_current_snapshot(self, session: Session, snapshot_id: str) -> Snapshot:
+        frame = self.frames.get(snapshot_id)
+        if (
+            not frame
+            or frame.snapshot_id != session.latest_snapshot_id
+            or frame.epoch != session.epoch
+            or frame.public()["age_ms"] > 5000
+        ):
+            raise TacticsError(
+                "STALE_OBSERVATION", "A current snapshot no older than 5 seconds is required"
+            )
+        return frame
+
     def _idle(self, session: Session) -> None:
         hybrid = self.hybrid_runs.get(session.session_id)
         if hybrid and hybrid.active and not hybrid.paused:
@@ -162,6 +176,11 @@ class TacticsService(HybridSupport):
             self._run(session, operation, work, opening=opening)
         )
         return operation.public()
+
+    def _check_stop_requested(self, session: Session) -> None:
+        # A stop can be accepted before its control task delivers cancellation.
+        if session.status == "stopping":
+            raise asyncio.CancelledError
 
     def _invalidate(self, session: Session) -> None:
         hybrid = self.hybrid_runs.get(session.session_id)
@@ -307,9 +326,7 @@ class TacticsService(HybridSupport):
                 else {"schema_version": "1.0", "status": "no_session"}
             )
         if kind == "get_operator_roster":
-            if self.rosters is None:
-                raise TacticsError("ROSTER_NOT_FOUND", "No roster storage is configured")
-            return self.rosters.load(args["account_key"])
+            return get_operator_roster(self.rosters, args["account_key"])
         session = self._session(args["session_id"])
         if kind == "get_operation":
             self._rate("operation", 5)
@@ -446,53 +463,17 @@ class TacticsService(HybridSupport):
         ):
             raise TacticsError("STAGE_UNSUPPORTED", "Bind a validated stage before acting")
         if kind == "scan_operator_roster":
-            if not session.runtime_fingerprint.get("operator_roster_scan", False):
-                raise TacticsError(
-                    "CAPABILITY_UNSUPPORTED", "OperBox requires a full MaaCore runtime"
-                )
-            if self.rosters is None or session.roster_account is None:
-                raise TacticsError(
-                    "ROSTER_ACCOUNT_UNCONFIGURED", "Configure roster_account before scanning"
-                )
-        frame = self.frames.get(args["expected_snapshot_id"])
-        if (
-            not frame
-            or frame.snapshot_id != session.latest_snapshot_id
-            or frame.epoch != session.epoch
-            or frame.public()["age_ms"] > 5000
-        ):
-            raise TacticsError(
-                "STALE_OBSERVATION", "A current snapshot no older than 5 seconds is required"
+            return scan_operator_roster(
+                session,
+                args,
+                self.rosters,
+                self.backends[session.session_id],
+                require_snapshot=self._require_current_snapshot,
+                schedule=self._new_operation,
+                check_stop_requested=self._check_stop_requested,
+                invalidate=self._invalidate,
             )
-        if kind == "scan_operator_roster":
-            if frame.pause_observation["state"] != "unknown":
-                raise TacticsError(
-                    "ROSTER_SCAN_PRECONDITION",
-                    "Open the game home screen before scanning",
-                )
-
-            async def scan_roster(operation: Operation) -> dict:
-                operation.before_snapshot_id = frame.snapshot_id
-                result = await self.backends[session.session_id].scan_operator_roster()
-                if session.status == "stopping":
-                    raise asyncio.CancelledError
-                snapshot = self.rosters.save(
-                    session.roster_account,
-                    session.runtime_fingerprint["version"],
-                    result["operators"],
-                )
-                self._invalidate(session)
-                return {
-                    "native_task_outcome": result["native_task_outcome"],
-                    "account_key": snapshot["account_key"],
-                    "scanned_at": snapshot["scanned_at"],
-                    "operator_count": len(snapshot["operators"]),
-                    "epoch": session.epoch,
-                }
-
-            return self._new_operation(
-                session, kind, args, args.get("timeout_ms", 300000), scan_roster
-            )
+        self._require_current_snapshot(session, args["expected_snapshot_id"])
         if kind == "start_copilot":
             if args.get("formation", False):
                 raise TacticsError("CAPABILITY_UNSUPPORTED", "Prepare the exercise squad manually")
