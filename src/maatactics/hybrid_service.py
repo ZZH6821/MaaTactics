@@ -36,7 +36,7 @@ class HybridSupport:
             )
         issued = observed != desired
         if issued:
-            await self.backends[session.session_id].toggle_battle_pause(observed)
+            await self.coordinator.backend(session).toggle_battle_pause(observed)
         for _ in range(3):
             after = await self._capture_after_input(session, issued=issued)
             operation.after_snapshot_id = after.snapshot_id
@@ -53,28 +53,24 @@ class HybridSupport:
         )
 
     async def _hybrid_tool(self, kind, args):
-        session = self._session(args["session_id"])
-        duplicate = self._duplicate(session, kind, args)
+        coordinator = self.coordinator
+        session = coordinator.get_session(args["session_id"])
+        duplicate = coordinator.find_duplicate(session, kind, args)
         if duplicate:
             return duplicate
-        self._epoch(session, args["epoch"])
+        coordinator.require_epoch(session, args["epoch"])
         run = self._hybrid_run(session, args["run_id"])
         parent = session.operations[run.run_id]
-        if (
-            session.active_operation_id not in (None, run.run_id)
-            or self._reader
-            or session.status == "stopping"
-        ):
-            raise TacticsError("BUSY", "A foreground operation is in flight", retryable=True)
+        coordinator.require_handoff_lane(session, run.run_id)
         if kind != "pause_copilot":
-            state = await self.backends[session.session_id].hybrid_state()
-            duplicate = self._duplicate(session, kind, args)
+            state = await coordinator.backend(session).hybrid_state()
+            duplicate = coordinator.find_duplicate(session, kind, args)
             if duplicate:
                 return duplicate
-            self._epoch(session, args["epoch"])
+            coordinator.require_epoch(session, args["epoch"])
             self._hybrid_run(session, run.run_id)
             run.state = state
-            self._idle(session)
+            coordinator.require_idle(session)
             run.check_lease(args)
         plan = None
         if kind == "revise_copilot":
@@ -105,7 +101,7 @@ class HybridSupport:
                 )
 
         async def work(operation):
-            backend = self.backends[session.session_id]
+            backend = coordinator.backend(session)
             if kind == "pause_copilot":
                 # Startup may still be in the prebattle capture or formation steps.
                 while True:
@@ -166,7 +162,7 @@ class HybridSupport:
                 **game,
             }
 
-        return self._new_operation(
+        return coordinator.schedule(
             session,
             kind,
             args,
