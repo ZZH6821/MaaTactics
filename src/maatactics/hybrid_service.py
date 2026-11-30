@@ -17,7 +17,7 @@ class HybridSupport:
         return run
 
     async def _hybrid_game_target(self, session, operation, desired, checkpoint):
-        before = await self._capture(session)
+        before = await self.battle.capture(session)
         operation.before_snapshot_id = before.snapshot_id
         if session.runtime_fingerprint.get("battle_abi_version") == 1:
             observed = before.native_observation or {}
@@ -38,7 +38,7 @@ class HybridSupport:
         if issued:
             await self.coordinator.backend(session).toggle_battle_pause(observed)
         for _ in range(3):
-            after = await self._capture_after_input(session, issued=issued)
+            after = await self.battle.capture_after_input(session, issued=issued)
             operation.after_snapshot_id = after.snapshot_id
             if after.battle_input_state == desired:
                 return {

@@ -78,6 +78,7 @@ class SessionCoordinator:
         self.frames[frame.snapshot_id] = frame
         session.latest_snapshot_id = frame.snapshot_id
         session.last_health_check_at = frame.capture_completed_at
+        self._prune_snapshots(time.monotonic())
 
     def bind_stage(self, session: Session, stage: dict, *, executing: bool = False) -> None:
         self.invalidate(session)
@@ -165,6 +166,30 @@ class SessionCoordinator:
                 )
             return session.operations[previous[1]].public()
         return None
+
+    def prepare_operation(self, session: Session, kind: str, args: dict) -> dict | None:
+        duplicate = self.find_duplicate(session, kind, args)
+        if duplicate:
+            return duplicate
+        self.require_epoch(session, args["epoch"])
+        self.require_idle(session)
+        hybrid = self.hybrid_runs.get(session.session_id)
+        if hybrid and hybrid.active and kind not in TACTICAL | PAUSE_CONTROL | {"set_battle_speed"}:
+            raise TacticsError(
+                "CHECKPOINT_ACTIVE", "Stop the hybrid run before starting or binding another task"
+            )
+        return None
+
+    def require_input_guard(self, session: Session) -> None:
+        if session.runtime_fingerprint.get("input_guard_version") != 1:
+            raise TacticsError(
+                "INPUT_GUARD_UNAVAILABLE", "Rebuild the battle runtime before issuing device input"
+            )
+
+    def require_agent_stage(self, session: Session) -> dict:
+        if not session.stage or session.control_owner != "agent":
+            raise TacticsError("STAGE_UNSUPPORTED", "Bind a validated stage before acting")
+        return session.stage
 
     def schedule(
         self,
@@ -435,15 +460,18 @@ class SessionCoordinator:
         finally:
             operation.finished_at = utc_now()
 
-    def prune(self) -> list[str]:
-        expired = []
-        now = time.monotonic()
+    def _prune_snapshots(self, now: float) -> None:
         while self.frames and (
             len(self.frames) > 20
             or sum(len(f.png) for f in self.frames.values()) > 64 * 1024 * 1024
             or now - next(iter(self.frames.values())).captured_monotonic > 120
         ):
             self.frames.popitem(last=False)
+
+    def prune(self) -> list[str]:
+        expired = []
+        now = time.monotonic()
+        self._prune_snapshots(now)
         for sid, session in list(self.sessions.items()):
             if session.closed_monotonic and now - session.closed_monotonic > 300:
                 self.sessions.pop(sid)

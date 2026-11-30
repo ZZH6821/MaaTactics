@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from maatactics.domain import TacticalAction
+
 
 def stage_params(stage_name: str) -> dict[str, Any]:
     if not isinstance(stage_name, str) or not stage_name.strip():
@@ -13,31 +15,21 @@ def action_params(action: dict[str, Any]) -> dict[str, Any]:
     return {"type": "copilot", "subtype": "action", "details": {"actions": [dict(action)]}}
 
 
-def tactical_action(kind: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    location = arguments.get("location")
-    if location is not None and (
-        len(location) != 2 or any(type(v) is not int or v < 0 for v in location)
-    ):
-        raise ValueError("location must contain two non-negative integers")
-    if kind == "deploy_operator":
+def encode_tactical_action(action: TacticalAction) -> dict[str, Any]:
+    if action.kind == "deploy":
         return {
             "type": "Deploy",
-            "name": arguments["name"],
-            "location": list(location),
-            "direction": arguments["direction"],
+            "name": action.name,
+            "location": list(action.location),
+            "direction": action.direction,
         }
-    if kind == "retreat_operator":
-        return {"type": "Retreat", **target(arguments)}
-    if kind == "use_skill":
-        return {"type": "Skill", **target(arguments), "timeout": 0}
-    raise ValueError(f"Unsupported tactical action: {kind}")
-
-
-def target(arguments: dict[str, Any]) -> dict:
-    if ("name" in arguments) == ("location" in arguments):
-        raise ValueError("Specify exactly one of name or location")
-    return (
-        {"name": arguments["name"]}
-        if "name" in arguments
-        else {"location": list(arguments["location"])}
+    target = (
+        {"location": list(action.location)}
+        if action.location is not None
+        else {"name": action.name}
     )
+    if action.kind == "retreat":
+        return {"type": "Retreat", **target}
+    if action.kind == "skill":
+        return {"type": "Skill", **target, "timeout": 0}
+    raise ValueError(f"Unsupported tactical action: {action.kind}")

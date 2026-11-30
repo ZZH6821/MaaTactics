@@ -63,13 +63,14 @@ def test_target_schema_requires_exactly_one_selector():
     assert not validator.is_valid({**common, "name": "芬", "location": [4, 3]})
 
 
-async def test_named_actions_share_native_context_and_return_engine_evidence(service):
+@pytest.mark.parametrize("target", [{"name": "芬"}, {"location": [4, 3]}])
+async def test_targeted_actions_share_native_context_and_return_engine_evidence(service, target):
     ref = await ready(service)
     for index, (kind, args) in enumerate(
         (
             ("deploy_operator", {"name": "芬", "location": [4, 3], "direction": "Right"}),
-            ("use_skill", {"name": "芬"}),
-            ("retreat_operator", {"name": "芬"}),
+            ("use_skill", target),
+            ("retreat_operator", target),
         ),
         1,
     ):
@@ -81,8 +82,10 @@ async def test_named_actions_share_native_context_and_return_engine_evidence(ser
         assert operators["operators"]["status"] == "estimated"
         assert len(operators["operators"]["value"]) == (0 if index == 3 else 1)
     backend = service.backends[ref["session_id"]]
-    assert backend.actions[1] == {"type": "Skill", "name": "芬", "timeout": 0}
-    assert backend.actions[2] == {"type": "Retreat", "name": "芬"}
+    assert backend.actions[1] == {"type": "Skill", **target, "timeout": 0}
+    assert backend.actions[2] == {"type": "Retreat", **target}
+    state = await service.call("get_battle_state", ref)
+    assert [entry["action"] for entry in state["intent_log"]] == backend.actions
 
 
 async def test_named_failure_is_not_success_and_invalidates_context(service):
