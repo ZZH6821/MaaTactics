@@ -6,9 +6,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from maatactics.domain import TacticsError, new_id
+from maatactics.domain import TacticalAction, TacticsError, new_id
 
 from .copilot_validation import check_runtime, validate_isolated
+from .params import encode_tactical_action
 from .startup import (
     CN_CLIENTS,
     open_game_client,
@@ -146,9 +147,10 @@ class MaaCoreBackend:
     async def set_stage(self, name: str) -> dict:
         return await self._rpc("set_stage", {"name": name})
 
-    async def execute(self, action: dict) -> dict:
+    async def execute(self, action: TacticalAction) -> dict:
+        encoded = encode_tactical_action(action)
         if self.hybrid_active:
-            state = await self.hybrid_command({"kind": "action", "action": action})
+            state = await self.hybrid_command({"kind": "action", "action": encoded})
             return {
                 "native_task_outcome": "completed",
                 "native_action_result": state["last_command"]["action_result"],
@@ -156,7 +158,7 @@ class MaaCoreBackend:
                 "game_effect": "unknown",
                 "hybrid": state,
             }
-        return await self._rpc("execute", {"action": action})
+        return await self._rpc("execute", {"action": encoded})
 
     async def toggle_battle_pause(self, expected_state: str) -> dict:
         return await self._rpc("toggle_battle_pause", {"expected_state": expected_state})

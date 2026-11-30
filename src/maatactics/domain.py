@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 
 def utc_now() -> str:
@@ -40,6 +40,39 @@ class TacticsError(Exception):
             "recovery": "Inspect operation and session; reobserve before issuing a new action.",
             **({"details": self.details} if self.details is not None else {}),
         }
+
+
+@dataclass(frozen=True)
+class TacticalAction:
+    kind: Literal["deploy", "retreat", "skill"]
+    name: str | None = None
+    location: tuple[int, int] | None = None
+    direction: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.location is not None and (
+            len(self.location) != 2
+            or any(type(value) is not int or value < 0 for value in self.location)
+        ):
+            raise ValueError("location must contain two non-negative integers")
+        if self.kind == "deploy":
+            if self.name is None or self.location is None or self.direction is None:
+                raise ValueError("Deployment requires a name, location and direction")
+        elif (self.name is None) == (self.location is None):
+            raise ValueError("Specify exactly one of name or location")
+
+    def intent(self) -> dict[str, Any]:
+        """Serialize the action using the existing battle state intent format."""
+        intent: dict[str, Any] = {"type": self.kind.title()}
+        if self.name is not None:
+            intent["name"] = self.name
+        if self.location is not None:
+            intent["location"] = list(self.location)
+        if self.direction is not None:
+            intent["direction"] = self.direction
+        if self.kind == "skill":
+            intent["timeout"] = 0
+        return intent
 
 
 @dataclass

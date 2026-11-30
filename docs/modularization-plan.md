@@ -6,7 +6,7 @@
 
 按当前功能组织 MaaTactics 的 Python 服务，使新增功能可以在明确的模块内实现和测试。用 `docs/architecture.md` 描述现行架构，用初期实施计划和 P0–P6 验收记录追溯设计决策和交付历史。十轮独立实机验证等发布门槛继续由路线图跟踪。[初期实施计划](implementation-plan.md) · [实施状态](implementation-status.md) · [开发路线图](roadmap.md)
 
-当前 `TacticsService.call()` 同时处理连接、观察、战斗、作业和名单。应用层也直接调用 MaaCore 的战术参数编码。下列拆分优先处理这些职责交叉，复用现有 Mock、MaaCore Worker 和回归测试。[应用服务](../src/maatactics/application.py) · [后端端口](../src/maatactics/ports.py)
+规划基线中的 `TacticsService.call()` 同时处理连接、观察、战斗、作业和名单，应用层也直接调用 MaaCore 的战术参数编码。下列拆分优先处理这些职责交叉，复用现有 Mock、MaaCore Worker 和回归测试。[应用服务](../src/maatactics/application.py) · [后端端口](../src/maatactics/ports.py)
 
 ## 模块职责
 
@@ -54,8 +54,8 @@
 
 ### PR 4　提取战斗与观察用例，收回原生参数编码
 
-- [ ] 提取关卡绑定、截图、状态读取、单步动作和演习控制用例。复用现有 `observers/`、快照缓存及会话协调入口。
-- [ ] 让应用层通过后端端口提交战术动作，由 MaaCore 后端编码 SingleStep 参数。更新 Mock 对应的端口实现并保留原生契约探针。
+- [x] 提取关卡绑定、截图、状态读取、单步动作和演习控制用例。复用现有 `observers/`、快照缓存及会话协调入口。[战斗与观察用例](../src/maatactics/battle_service.py)
+- [x] 让应用层通过后端端口提交战术动作，由 MaaCore 后端编码 SingleStep 参数。更新 Mock 对应的端口实现并保留原生契约探针。
 - **验收时核对**按名称或格子的动作、暂停和倍率幂等性、截图时间戳及 Resource 归属。过期快照、未知界面和缺少安全能力的运行时触发相应的拒绝路径。[战斗回归](../tests/test_p4_service.py) · [暂停回归](../tests/test_pause_control.py) · [观察回归](../tests/test_native_observer.py) · [SingleStep 契约](../tests/test_single_step_contract.py)
 
 ### PR 5　提取传统 Copilot 用例

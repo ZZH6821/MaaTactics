@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from maatactics.domain import TacticsError
+from maatactics.domain import TacticalAction, TacticsError
 
 
 class MockBackend:
@@ -153,7 +153,10 @@ class MockBackend:
             },
         }
 
-    async def execute(self, action: dict[str, Any]) -> dict[str, Any]:
+    async def execute(self, action: TacticalAction) -> dict[str, Any]:
+        return await self._execute_action(action.intent())
+
+    async def _execute_action(self, action: dict[str, Any]) -> dict[str, Any]:
         if self.hang:
             await asyncio.Event().wait()
         await asyncio.sleep(self.delay)
@@ -285,7 +288,7 @@ class MockBackend:
                     },
                 }
             )
-            await self.execute(action)
+            await self._execute_action(action)
         return {"native_task_outcome": "completed", "backend": "mock", "formation": formation}
 
     def _hybrid_checkpoint(self):
@@ -386,7 +389,7 @@ class MockBackend:
                     self.hybrid_ticks += 1
                     await asyncio.sleep(0.005)
                     continue
-                await self.execute(action)
+                await self._execute_action(action)
                 on_event(
                     {
                         "message": 20003,
