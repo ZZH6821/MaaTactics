@@ -1,0 +1,531 @@
+diff --git a/include/AsstCaller.h b/include/AsstCaller.h
+--- a/include/AsstCaller.h
++++ b/include/AsstCaller.h
+@@ -64,6 +64,7 @@
+     // MaaTactics extension. JSON sizes exclude the trailing NUL; no input is issued by observation.
+     uint32_t ASSTAPI AsstBattleAbiVersion();
+     uint32_t ASSTAPI AsstTacticalCoreProfile();
++    uint32_t ASSTAPI AsstTacticalInputGuardVersion();
+     AsstSize ASSTAPI AsstHybridGetState(AsstHandle handle, void* buffer, AsstSize buffer_size);
+     AsstSize ASSTAPI AsstHybridControl(AsstHandle handle, const char* command, void* buffer, AsstSize buffer_size);
+     AsstBool ASSTAPI AsstBattleReset(AsstHandle handle, const char* stage_name);
+diff --git a/src/MaaCore/AsstCaller.cpp b/src/MaaCore/AsstCaller.cpp
+--- a/src/MaaCore/AsstCaller.cpp
++++ b/src/MaaCore/AsstCaller.cpp
+@@ -346,7 +346,7 @@
+     Log.log(asst::Logger::level(level), message);
+ }
+ 
+-uint32_t AsstTacticalCoreProfile()
++uint32_t AsstTacticalInputGuardVersion()
+ {
+ #ifdef MAATACTICS_BATTLE_ONLY
+     return 1;
+@@ -354,3 +354,12 @@
+     return 0;
+ #endif
+ }
++
++uint32_t AsstTacticalCoreProfile()
++{
++#ifdef MAATACTICS_BATTLE_ONLY
++    return 1;
++#else
++    return 0;
++#endif
++}
+diff --git a/src/MaaCore/Controller/Controller.cpp b/src/MaaCore/Controller/Controller.cpp
+--- a/src/MaaCore/Controller/Controller.cpp
++++ b/src/MaaCore/Controller/Controller.cpp
+@@ -501,6 +501,7 @@
+     }
+     while (!success && !need_exit()) {
+         if (screencap(true)) {
++            success = true;
+             break;
+         }
+         Log.error(__FUNCTION__, "screencap failed!");
+@@ -512,12 +513,19 @@
+         };
+         callback(AsstMsg::ConnectionInfo, info);
+ 
++#ifndef MAATACTICS_BATTLE_ONLY
+         const cv::Size d_size(m_scale_size.first, m_scale_size.second);
+         m_cache_image = cv::Mat(d_size, CV_8UC3);
+-
+-        break;
+-    }
+-
++#endif
++        break;
++    }
++
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (!success || need_exit()) {
++        const auto [width, height] = get_scale_size();
++        return cv::Mat::zeros(height, width, CV_8UC3);
++    }
++#endif
+     if (raw) {
+         std::shared_lock<std::shared_mutex> image_lock(m_image_mutex);
+         cv::Mat copy = m_cache_image.clone();
+diff --git a/src/MaaCore/Task/BattleHelper.cpp b/src/MaaCore/Task/BattleHelper.cpp
+--- a/src/MaaCore/Task/BattleHelper.cpp
++++ b/src/MaaCore/Task/BattleHelper.cpp
+@@ -304,8 +304,20 @@
+         check_in_battle(image);
+         return false;
+     }
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (!BattlefieldMatcher(image).verified_hud()) {
++        m_in_battle = false;
++        return false;
++    }
++    identify_deployment_passive(oper_result_opt->deployment);
++    m_cur_deployment_opers = std::move(oper_result_opt->deployment);
++    for (const auto& oper : m_cur_deployment_opers) {
++        if (!oper.name.empty()) {
++            remove_cooling_from_battlefield(oper);
++        }
++    }
++#else
+     const auto old_deployment_opers = std::move(m_cur_deployment_opers);
+-
+     if (!update_deployment_(oper_result_opt->deployment, old_deployment_opers, false)) {
+         // 发现未知干员，暂停游戏后再重新识别干员
+         do {
+@@ -345,6 +357,7 @@
+         image = m_inst_helper.ctrler()->get_image();
+     }
+ 
++#endif
+     if (init) {
+         update_kills(image);
+     }
+@@ -463,19 +476,28 @@
+     if (int min_duration = swipe_oper_task_ptr->special_params.at(4); duration < min_duration) {
+         duration = min_duration;
+     }
++#ifdef MAATACTICS_BATTLE_ONLY
++    constexpr bool deploy_with_pause = false;
++    if (m_inst_helper.need_exit() || !check_in_battle()) {
++        return false;
++    }
++#else
+     bool deploy_with_pause =
+         ControlFeat::support(m_inst_helper.ctrler()->support_features(), ControlFeat::SWIPE_WITH_PAUSE);
+     if (deploy_with_pause) {
+         pause();
+     }
++#endif
+     Point oper_point(oper_rect.x + oper_rect.width / 2, oper_rect.y + oper_rect.height / 2);
+-    m_inst_helper.ctrler()->swipe(
+-        oper_point,
+-        target_point,
+-        duration,
+-        SwipeExtraDirection::None,
+-        swipe_oper_task_ptr->special_params.at(2) / 10.0,
+-        swipe_oper_task_ptr->special_params.at(3) / 10.0);
++    if (!m_inst_helper.ctrler()->swipe(
++            oper_point,
++            target_point,
++            duration,
++            SwipeExtraDirection::None,
++            swipe_oper_task_ptr->special_params.at(2) / 10.0,
++            swipe_oper_task_ptr->special_params.at(3) / 10.0)) {
++        return false;
++    }
+ 
+     // 拖动干员朝向
+     if (direction != DeployDirection::None) {
+@@ -501,8 +523,17 @@
+             scale_size.second,
+             swipe_oper_task_ptr->special_params.at(1));
+ 
+-        m_inst_helper.sleep(use_oper_task_ptr->post_delay);
+-        m_inst_helper.ctrler()->swipe(target_point, end_point, swipe_oper_task_ptr->post_delay);
++        if (!m_inst_helper.sleep(use_oper_task_ptr->post_delay)) {
++            return false;
++        }
++#ifdef MAATACTICS_BATTLE_ONLY
++        if (!check_in_battle() || m_inst_helper.need_exit()) {
++            return false;
++        }
++#endif
++        if (!m_inst_helper.ctrler()->swipe(target_point, end_point, swipe_oper_task_ptr->post_delay)) {
++            return false;
++        }
+         // 仅简单复用，该延迟含义与此处逻辑无关 by MistEO
+         m_inst_helper.sleep(use_oper_task_ptr->pre_delay);
+     }
+@@ -573,7 +604,9 @@
+     if (manually) {
+         std::erase_if(m_battlefield_opers, [&loc](const auto& pair) -> bool { return pair.second == loc; });
+     }
++#ifndef MAATACTICS_BATTLE_ONLY
+     cancel_oper_selection(); // 兜底一下, 防止格子上面并没有干员, 导致点到隔壁格子
++#endif
+     return true;
+ }
+ 
+@@ -734,6 +767,9 @@
+ bool asst::BattleHelper::check_in_battle(const cv::Mat& reusable, bool weak)
+ {
+     cv::Mat image = reusable.empty() ? m_inst_helper.ctrler()->get_image() : reusable;
++#ifdef MAATACTICS_BATTLE_ONLY
++    m_in_battle = BattlefieldMatcher(image).verified_hud() && (weak || check_pause_button(image));
++#else
+     if (weak) {
+         BattlefieldMatcher analyzer(image);
+         auto result = analyzer.analyze();
+@@ -762,6 +798,7 @@
+         check_skip_plot_button(image);
+         m_in_battle = check_pause_button(image);
+     }
++#endif
+     return m_in_battle;
+ }
+ 
+@@ -804,6 +841,11 @@
+ bool asst::BattleHelper::do_strategic_action(const cv::Mat& reusable)
+ {
+     cv::Mat image = reusable.empty() ? m_inst_helper.ctrler()->get_image() : reusable;
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (m_inst_helper.need_exit() || !BattlefieldMatcher(image).verified_hud()) {
++        return false;
++    }
++#endif
+     return use_all_ready_skill(image);
+ }
+ 
+@@ -993,15 +1035,28 @@
+     }
+     const Point& target_point = target_iter->second.pos;
+ 
+-    m_inst_helper.ctrler()->click(target_point);
+-    m_inst_helper.sleep(use_oper_task_ptr->pre_delay);
+-
+-    return true;
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (!check_in_battle() || m_inst_helper.need_exit()) {
++        return false;
++    }
++#endif
++    return m_inst_helper.ctrler()->click(target_point) && m_inst_helper.sleep(use_oper_task_ptr->pre_delay);
+ }
+ 
+ bool asst::BattleHelper::click_retreat()
+ {
+     LogTraceFunction;
++#ifdef MAATACTICS_BATTLE_ONLY
++    const auto image = m_inst_helper.ctrler()->get_image();
++    if (!check_in_battle(image) || m_inst_helper.need_exit()) {
++        return false;
++    }
++    Matcher retreat(image);
++    retreat.set_task_info("BattleOperRetreat");
++    retreat.set_roi({ m_retreat_button_pos.x - 55, m_retreat_button_pos.y - 55, 110, 110 });
++    const auto button = retreat.analyze();
++    return button && !m_inst_helper.need_exit() && m_inst_helper.ctrler()->click(button->rect);
++#else
+     bool deploy_with_pause =
+         ControlFeat::support(m_inst_helper.ctrler()->support_features(), ControlFeat::SWIPE_WITH_PAUSE);
+ 
+@@ -1015,26 +1070,31 @@
+         ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+     }
+     return ret;
++#endif
+ }
+ 
+ bool asst::BattleHelper::click_skill(int timeout_ms)
+ {
+     LogTraceFunction;
+     const auto start_time = std::chrono::steady_clock::now();
+-    bool deploy_with_pause =
++#ifndef MAATACTICS_BATTLE_ONLY
++    const bool deploy_with_pause =
+         ControlFeat::support(m_inst_helper.ctrler()->support_features(), ControlFeat::SWIPE_WITH_PAUSE);
+-
+-    bool pausing = false;
+-    if (timeout_ms == 0 && deploy_with_pause) {
+-        pausing = ProcessTask(this_task(), { "BattlePause" }).run();
+-    }
++    const bool pausing = timeout_ms == 0 && deploy_with_pause && ProcessTask(this_task(), { "BattlePause" }).run();
++#endif
+ 
+     cv::Mat top_view;
+     cv::Mat image;
++#ifndef MAATACTICS_BATTLE_ONLY
+     int retry = 0;
++#endif
+     while (!m_inst_helper.need_exit()) {
+         image = m_inst_helper.ctrler()->get_image();
++#ifdef MAATACTICS_BATTLE_ONLY
++        if (image.empty() || !check_in_battle(image)) {
++#else
+         if (retry > 0 && (retry % 10 == 0) && !check_in_battle(image)) {
++#endif
+             return false;
+         }
+         top_view = get_top_view(image, true, m_has_multi_stages);
+@@ -1042,11 +1102,13 @@
+         skill_analyzer.set_task_info("BattleSkillReadyOnClick-TopView");
+         skill_analyzer.set_roi({ 250, 250, 250, 250 });
+         if (skill_analyzer.analyze()) {
+-            m_inst_helper.ctrler()->click(m_skill_button_pos);
++            const bool clicked = !m_inst_helper.need_exit() && m_inst_helper.ctrler()->click(m_skill_button_pos);
++#ifndef MAATACTICS_BATTLE_ONLY
+             if (pausing) {
+                 ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+             }
+-            return true;
++#endif
++            return clicked;
+         }
+         if (timeout_ms > -1) {
+             const auto elapsed_ms =
+@@ -1057,7 +1119,9 @@
+             }
+         }
+         m_inst_helper.sleep(Config.get_options().task_delay);
++#ifndef MAATACTICS_BATTLE_ONLY
+         ++retry;
++#endif
+     }
+ 
+     // this means false positive in skill ready detection
+@@ -1068,10 +1132,12 @@
+         utils::save_debug_image(top_view, utils::path("debug") / "skill", false, "", m_stage_name);
+     }
+ #endif
++#ifndef MAATACTICS_BATTLE_ONLY
+     cancel_oper_selection();
+     if (pausing) {
+         ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+     }
++#endif
+     return false;
+ }
+ 
+diff --git a/src/MaaCore/Task/Experiment/TacticalBattleTask.cpp b/src/MaaCore/Task/Experiment/TacticalBattleTask.cpp
+--- a/src/MaaCore/Task/Experiment/TacticalBattleTask.cpp
++++ b/src/MaaCore/Task/Experiment/TacticalBattleTask.cpp
+@@ -210,6 +210,10 @@
+                                       { "battle_speed", nullptr }, { "latency_ms", json::object {} } };
+     BattlefieldMatcher flag(image);
+     const bool in_battle = flag.analyze().has_value();
++#ifdef MAATACTICS_BATTLE_ONLY
++    output["vision"]["verified_battle_hud"] = flag.verified_hud();
++    output["vision"]["exercise_formation"] = !in_battle && flag.exercise_start_button().has_value();
++#endif
+     output["vision"]["latency_ms"]["battle_hud"] = elapsed();
+     if (!in_battle) {
+         output["vision"]["battle_hud"] = false;
+diff --git a/src/MaaCore/Task/Interface/CopilotTask.cpp b/src/MaaCore/Task/Interface/CopilotTask.cpp
+--- a/src/MaaCore/Task/Interface/CopilotTask.cpp
++++ b/src/MaaCore/Task/Interface/CopilotTask.cpp
+@@ -33,6 +33,9 @@
+ 
+     auto start_1_tp = std::make_shared<ProcessTask>(callback, inst, TaskType);
+     start_1_tp->set_tasks({ "BattleStartPre" }).set_retry_times(3).set_ignore_error(true);
++#ifdef MAATACTICS_BATTLE_ONLY
++    start_1_tp->set_enable(false);
++#endif
+     m_subtasks.emplace_back(start_1_tp);
+ 
+     m_medicine_task_ptr = std::make_shared<ProcessTask>(callback, inst, TaskType);
+@@ -44,12 +47,20 @@
+     m_subtasks.emplace_back(m_formation_task_ptr)->set_retry_times(0);
+ 
+     auto start_2_tp = std::make_shared<ProcessTask>(callback, inst, TaskType);
++#ifdef MAATACTICS_BATTLE_ONLY
++    start_2_tp->set_tasks({ "BattleStartExercise" }).set_retry_times(0).set_ignore_error(false);
++    start_2_tp->set_times_limit("SkipThePreBattlePlot", 0);
++#else
+     start_2_tp->set_tasks({ "BattleStartAll" }).set_retry_times(3).set_ignore_error(false);
++#endif
+     m_subtasks.emplace_back(start_2_tp);
+ 
+     // 跳过“以下干员出战后将被禁用，是否继续？”对话框
+     auto start_3_tp = std::make_shared<ProcessTask>(callback, inst, TaskType);
+     start_3_tp->set_tasks({ "SkipForbiddenOperConfirm", "Stop" }).set_ignore_error(false);
++#ifdef MAATACTICS_BATTLE_ONLY
++    start_3_tp->set_enable(false);
++#endif
+     m_subtasks.emplace_back(start_3_tp);
+ 
+     m_subtasks.emplace_back(m_battle_task_ptr)->set_retry_times(0);
+@@ -99,6 +110,14 @@
+     std::string support_unit_name = params.get("support_unit_name", std::string());
+     std::string operbox_data_path = params.get("operbox_data_path", std::string());  // 干员辅助编队数据路径, 为空则禁用
+     bool use_operbox = !operbox_data_path.empty();
++
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (use_sanity_potion || with_formation || use_operbox || params.contains("copilot_list") ||
++        params.get("loop_times", 1) != 1) {
++        LogError << "MaaTactics Copilot requires a single manually prepared exercise";
++        return false;
++    }
++#endif
+ 
+     if (use_operbox) {
+         // 预检失败回调按编队缺干员协议从编队任务对象发出，GUI 侧直接复用 OperatorMissing 分支处理
+diff --git a/src/MaaCore/Task/Interface/CustomTask.cpp b/src/MaaCore/Task/Interface/CustomTask.cpp
+--- a/src/MaaCore/Task/Interface/CustomTask.cpp
++++ b/src/MaaCore/Task/Interface/CustomTask.cpp
+@@ -67,6 +67,13 @@
+ 
+         tasks.emplace_back(std::move(resolved_task));
+     }
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (tasks.size() != 1) {
++        return false;
++    }
++    m_custom_task_ptr->set_retry_times(0);
++    m_custom_task_ptr->set_times_limit("SkipThePreBattlePlot", 0);
++#endif
+     m_custom_task_ptr->set_tasks(std::move(tasks));
+     m_subtasks.emplace_back(m_custom_task_ptr);
+     return true;
+diff --git a/src/MaaCore/Task/Miscellaneous/BattleProcessTask.cpp b/src/MaaCore/Task/Miscellaneous/BattleProcessTask.cpp
+--- a/src/MaaCore/Task/Miscellaneous/BattleProcessTask.cpp
++++ b/src/MaaCore/Task/Miscellaneous/BattleProcessTask.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "MaaUtils/NoWarningCV.hpp"
+ 
++#include "Assistant.h"
+ #include "Config/GeneralConfig.h"
+ #include "Config/Miscellaneous/BattleDataConfig.h"
+ #include "Config/Miscellaneous/CopilotConfig.h"
+@@ -51,7 +52,13 @@
+     size_t action_size = get_combat_data().actions.size();
+     for (size_t i = 0; i < action_size && !need_exit() && m_in_battle; ++i) {
+         const auto& action = get_combat_data().actions.at(i);
++#ifdef MAATACTICS_BATTLE_ONLY
++        if (!do_action(action, i)) {
++            return false;
++        }
++#else
+         do_action(action, i);
++#endif
+     }
+ 
+     if (need_to_wait_until_end()) {
+@@ -229,6 +236,24 @@
+         std::this_thread::sleep_for(min_frame_interval - (now - prev_frame_time));
+     }
+ 
++#ifdef MAATACTICS_BATTLE_ONLY
++    switch (action.type) {
++    case ActionType::Click:
++    case ActionType::Swipe:
++    case ActionType::MoveCamera:
++    case ActionType::SetUnitLocation:
++    case ActionType::DrawCard:
++    case ActionType::CheckIfStartOver:
++        return false;
++    default:
++        break;
++    }
++    // The native rehearsal has no connected controller and already limits actions to memory.
++    if (need_exit() || (m_inst->connected() && !check_in_battle())) {
++        return false;
++    }
++#endif
++
+     if (!wait_condition(action)) {
+         return false;
+     }
+@@ -242,6 +267,11 @@
+         }
+     }
+ 
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (need_exit() || (m_inst->connected() && !check_in_battle())) {
++        return false;
++    }
++#endif
+     bool ret = false;
+     const auto& [/*可unknown*/ role, name] = get_name_from_group(action.role, action.name);
+     const auto& location = action.location;
+diff --git a/src/MaaCore/Task/ProcessTask.cpp b/src/MaaCore/Task/ProcessTask.cpp
+--- a/src/MaaCore/Task/ProcessTask.cpp
++++ b/src/MaaCore/Task/ProcessTask.cpp
+@@ -14,6 +14,7 @@
+ #include "Controller/Controller.h"
+ #include "Status.h"
+ #include "Utils/Logger.hpp"
++#include "Vision/Battle/BattlefieldMatcher.h"
+ #include "Vision/Miscellaneous/PipelineAnalyzer.h"
+ 
+ using namespace asst;
+@@ -311,6 +312,15 @@
+ ProcessTask::NodeStatus ProcessTask::run_action(const HitDetail& hits) const
+ {
+     const auto& task = hits.task_ptr;
++#ifdef MAATACTICS_BATTLE_ONLY
++    if (task->name == "BattleStartExercise") {
++        const auto button = BattlefieldMatcher(ctrler()->get_image()).exercise_start_button();
++        if (!button || need_exit() || !ctrler()->click(*button)) {
++            return NodeStatus::InternalError;
++        }
++        return NodeStatus::Success;
++    }
++#endif
+     switch (task->action) {
+     case ProcessTaskAction::ClickRect:
+         exec_click_task(task->specific_rect);
+diff --git a/src/MaaCore/Vision/Battle/BattlefieldMatcher.cpp b/src/MaaCore/Vision/Battle/BattlefieldMatcher.cpp
+--- a/src/MaaCore/Vision/Battle/BattlefieldMatcher.cpp
++++ b/src/MaaCore/Vision/Battle/BattlefieldMatcher.cpp
+@@ -71,6 +71,36 @@
+     }
+ 
+     return result;
++}
++
++bool BattlefieldMatcher::verified_hud() const
++{
++    return !m_image.empty() && hp_flag_analyze() && kills_flag_analyze();
++}
++
++std::optional<Rect> BattlefieldMatcher::exercise_start_button() const
++{
++    if (m_image.empty()) {
++        return std::nullopt;
++    }
++    Matcher matcher(m_image);
++    matcher.set_task_info("BattleStartExercise");
++    const auto match = matcher.analyze();
++    if (!match) {
++        return std::nullopt;
++    }
++    const auto& r = match->rect;
++    const auto button = m_image(cv::Rect(r.x, r.y, r.width, r.height));
++    cv::Mat blue, red;
++    cv::extractChannel(button, blue, 0);
++    cv::extractChannel(button, red, 2);
++    cv::subtract(blue, red, blue);
++    // The ordinary and raid buttons are orange. Require the blue exercise button too.
++    if (cv::countNonZero(blue > 30) * 2 <= button.rows * button.cols) {
++        return std::nullopt;
++    }
++    matcher.set_task_info("BattleQuickFormationCheck");
++    return matcher.analyze() ? std::optional { r } : std::nullopt;
+ }
+ 
+ std::vector<battle::DeploymentOper> BattlefieldMatcher::deployment_analyze() const
+diff --git a/src/MaaCore/Vision/Battle/BattlefieldMatcher.h b/src/MaaCore/Vision/Battle/BattlefieldMatcher.h
+--- a/src/MaaCore/Vision/Battle/BattlefieldMatcher.h
++++ b/src/MaaCore/Vision/Battle/BattlefieldMatcher.h
+@@ -55,6 +55,8 @@
+     void set_total_kills_prompt(int prompt);
+     void set_image_prev(const cv::Mat& image);
+     ResultOpt analyze() const;
++    bool verified_hud() const;
++    std::optional<Rect> exercise_start_button() const;
+ 
+ protected:
+     bool hp_flag_analyze() const;

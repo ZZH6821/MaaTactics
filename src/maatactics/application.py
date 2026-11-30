@@ -16,6 +16,7 @@ from PIL import Image
 from maatactics.backends.maacore.params import tactical_action
 from maatactics.copilot import (
     CopilotDocument,
+    check_action_tiles,
     check_minimum_version,
     initial_progress,
     prepare_document,
@@ -399,6 +400,12 @@ class TacticsService(HybridSupport):
             raise TacticsError(
                 "CHECKPOINT_ACTIVE", "Stop the hybrid run before starting or binding another task"
             )
+        if kind in TACTICAL | GAME_CONTROL | {"start_copilot"} and (
+            session.runtime_fingerprint.get("input_guard_version") != 1
+        ):
+            raise TacticsError(
+                "INPUT_GUARD_UNAVAILABLE", "Rebuild the battle runtime before issuing device input"
+            )
         if kind == "load_copilot":
             document = prepare_document(args["document"])
             documents = self.copilots[session.session_id]
@@ -487,6 +494,8 @@ class TacticsService(HybridSupport):
                 session, kind, args, args.get("timeout_ms", 300000), scan_roster
             )
         if kind == "start_copilot":
+            if args.get("formation", False):
+                raise TacticsError("CAPABILITY_UNSUPPORTED", "Prepare the exercise squad manually")
             hybrid_enabled = args.get("hybrid", False)
             if hybrid_enabled and "hybrid_control_v1" not in session.runtime_fingerprint.get(
                 "battle_features", []
@@ -504,6 +513,8 @@ class TacticsService(HybridSupport):
                 session.stage.get("level_id"),
             ):
                 raise TacticsError("STAGE_MISMATCH", "Copilot stage does not match the bound map")
+            run_document = document.json()
+            check_action_tiles(run_document, session.stage)
 
             async def execute_copilot(operation: Operation) -> dict:
                 progress = initial_progress()
@@ -517,12 +528,14 @@ class TacticsService(HybridSupport):
                 try:
                     before = await self._capture(session)
                     operation.before_snapshot_id = before.snapshot_id
-                    if before.pause_observation["state"] != "unknown":
+                    if (
+                        before.vision.get("exercise_formation") is not True
+                        or before.pause_observation["state"] != "unknown"
+                    ):
                         raise TacticsError(
                             "COPILOT_START_PRECONDITION",
-                            "Full Copilot requires a prebattle screen; in-battle takeover is not supported",
+                            "Copilot requires a verified exercise formation",
                         )
-                    run_document = document.json()
                     if hybrid_enabled:
                         run_document["stage_name"] = session.stage["stage_id"]
                     arguments = (
@@ -537,7 +550,9 @@ class TacticsService(HybridSupport):
                         if hybrid_enabled
                         else await self.backends[session.session_id].execute_copilot(*arguments)
                     )
-                    operation.after_snapshot_id = (await self._capture(session)).snapshot_id
+                    operation.after_snapshot_id = (
+                        await self._capture_after_input(session)
+                    ).snapshot_id
                     return {**operation.result, **result}
                 finally:
                     # Copilot has private operator/skill caches; never resume a stale Agent context.
@@ -559,8 +574,8 @@ class TacticsService(HybridSupport):
             async def control_speed(operation: Operation) -> dict:
                 before = await self._capture(session)
                 operation.before_snapshot_id = before.snapshot_id
-                current = (before.native_observation or {}).get("vision", {}).get("battle_speed")
-                if current not in (1, 2):
+                current = before.vision.get("battle_speed")
+                if before.battle_input_state == "unknown" or current not in (1, 2):
                     raise TacticsError(
                         "BATTLE_STATE_UNKNOWN",
                         "Battle speed could not be recognized; no toggle issued",
@@ -571,12 +586,14 @@ class TacticsService(HybridSupport):
                     result = await self.backends[session.session_id].toggle_battle_speed(
                         desired_speed
                     )
+                    issued = result.get("input_issued", True)
                 for _ in range(3):
-                    after = await self._capture(session)
+                    after = await self._capture_after_input(session, issued=issued)
                     operation.after_snapshot_id = after.snapshot_id
-                    if (after.native_observation or {}).get("vision", {}).get(
-                        "battle_speed"
-                    ) == desired_speed:
+                    if (
+                        after.battle_input_state != "unknown"
+                        and after.vision.get("battle_speed") == desired_speed
+                    ):
                         return {
                             **result,
                             "game_effect": "verified",
@@ -604,16 +621,23 @@ class TacticsService(HybridSupport):
             async def control_pause(operation: Operation) -> dict:
                 before = await self._capture(session)
                 operation.before_snapshot_id = before.snapshot_id
-                observed = before.pause_observation["state"]
+                observed = before.battle_input_state
                 startup = {}
                 startup_issued = False
                 if kind in PAUSE_CONTROL and observed == "unknown":
                     for _ in range(3):
                         before = await self._capture(session)
-                        observed = before.pause_observation["state"]
+                        observed = before.battle_input_state
                         if observed != "unknown":
                             break
                 if kind == "start_battle" and observed == "unknown":
+                    if (
+                        before.vision.get("exercise_formation") is not True
+                        or before.pause_observation["state"] != "unknown"
+                    ):
+                        raise TacticsError(
+                            "BATTLE_START_PRECONDITION", "A verified exercise formation is required"
+                        )
                     startup_issued = True
                     startup = await self.backends[session.session_id].start_battle()
                     # A new battle cannot inherit units or observations from the last one.
@@ -623,9 +647,9 @@ class TacticsService(HybridSupport):
                     session.control_owner = "agent"
                     session.status = "executing"
                     for _ in range(12):
-                        before = await self._capture(session)
+                        before = await self._capture_after_input(session)
                         operation.after_snapshot_id = before.snapshot_id
-                        observed = before.pause_observation["state"]
+                        observed = before.battle_input_state
                         if observed != "unknown":
                             break
                 if observed == "unknown":
@@ -637,12 +661,21 @@ class TacticsService(HybridSupport):
                 issued = observed != desired
                 result = {"input_execution": "unknown" if startup_issued else "not_required"}
                 if issued:
-                    result = await self.backends[session.session_id].toggle_battle_pause()
+                    try:
+                        result = await self.backends[session.session_id].toggle_battle_pause(
+                            observed
+                        )
+                    except TacticsError as error:
+                        if startup_issued:
+                            error.effect_may_have_occurred = True
+                        raise
                 after = before
                 for _ in range(3):
-                    after = await self._capture(session)
+                    after = await self._capture_after_input(
+                        session, issued=issued or startup_issued
+                    )
                     operation.after_snapshot_id = after.snapshot_id
-                    if after.pause_observation["state"] == desired:
+                    if after.battle_input_state == desired:
                         return {
                             **startup,
                             **result,
@@ -658,7 +691,7 @@ class TacticsService(HybridSupport):
                 raise TacticsError(
                     "VERIFICATION_FAILED",
                     "Pause target state was not observed after one click",
-                    effect_may_have_occurred=issued,
+                    effect_may_have_occurred=issued or startup_issued,
                 )
 
             return self._new_operation(
@@ -681,23 +714,23 @@ class TacticsService(HybridSupport):
         async def execute(operation: Operation) -> dict:
             before = await self._capture(session)
             operation.before_snapshot_id = before.snapshot_id
-            if before.pause_observation["state"] == "unknown":
+            if before.battle_input_state == "unknown":
                 for _ in range(3):
                     before = await self._capture(session)
-                    if before.pause_observation["state"] != "unknown":
+                    if before.battle_input_state != "unknown":
                         break
-            if before.pause_observation["state"] == "paused":
+            if before.battle_input_state == "paused":
                 raise TacticsError(
                     "BATTLE_PAUSED",
                     "Resume the battle through MCP before a standard tactical action",
                 )
-            if before.pause_observation["state"] != "running":
+            if before.battle_input_state != "running":
                 raise TacticsError(
                     "BATTLE_STATE_UNKNOWN",
                     "A running battle HUD is required; no tactical input issued",
                 )
             result = await self.backends[session.session_id].execute(action)
-            operation.after_snapshot_id = (await self._capture(session)).snapshot_id
+            operation.after_snapshot_id = (await self._capture_after_input(session)).snapshot_id
             session.intent_log.append(
                 {
                     "operation_id": operation.operation_id,
@@ -851,6 +884,22 @@ class TacticsService(HybridSupport):
         finally:
             operation.finished_at = utc_now()
 
+    async def _capture_after_input(self, session: Session, *, issued: bool = True) -> Snapshot:
+        try:
+            return await self._capture(session)
+        except TacticsError as error:
+            if issued:
+                error.effect_may_have_occurred = True
+            raise
+        except Exception as error:
+            if not issued:
+                raise
+            raise TacticsError(
+                "VERIFICATION_FAILED",
+                "Could not observe the game after sending input",
+                effect_may_have_occurred=True,
+            ) from error
+
     async def _capture(self, session: Session) -> Snapshot:
         await asyncio.sleep(max(0, self.capture_interval - (time.monotonic() - self._last_capture)))
         started = utc_now()
@@ -876,7 +925,9 @@ class TacticsService(HybridSupport):
             captured_monotonic=captured_monotonic,
         )
         frame.pause_observation = observe_pause(png)
-        if session.runtime_fingerprint.get("battle_abi_version") == 1:
+        if session.runtime_fingerprint.get("battle_abi_version") == 1 or (
+            session.runtime_fingerprint.get("input_guard_version") == 1
+        ):
             try:
                 frame.native_observation = await self.backends[session.session_id].observe(png)
             except TacticsError as error:

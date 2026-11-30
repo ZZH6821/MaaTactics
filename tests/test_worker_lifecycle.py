@@ -80,7 +80,11 @@ def hybrid_fault_worker(connection, _directory):
         elif command == "hybrid_state":
             result = state
         elif command == "initialize":
-            result = {"backend": "fault-fixture", "battle_features": ["hybrid_control_v1"]}
+            result = {
+                "backend": "fault-fixture",
+                "battle_features": ["hybrid_control_v1"],
+                "input_guard_version": 1,
+            }
         else:
             result = {}
         connection.send({"id": request["id"], "result": result})
@@ -105,6 +109,7 @@ async def test_native_worker_death_during_resume_quarantines_checkpoint(tmp_path
     await device.connect({})
     device.paused = True
     monkeypatch.setattr(backend, "capture", device.capture)
+    monkeypatch.setattr(backend, "observe", device.observe)
     monkeypatch.setattr(backend, "toggle_battle_pause", device.toggle_battle_pause)
     service = TacticsService(
         lambda: backend, {"fault": profile}, capture_interval=0, limits_enabled=False

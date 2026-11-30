@@ -53,12 +53,9 @@ Mock 明确返回 `mock_structural_only`，不冒充原生解析。
 ## start_copilot
 
 输入：`session_id`、`epoch`、`request_id`、`expected_snapshot_id`、`copilot_id`；
-可选 `formation: boolean = false`、`timeout_ms: integer = 600000`，范围 1000–3600000。
+可选 `formation=false`、`hybrid`、`timeout_ms: integer = 600000`，范围 1000–3600000。编队由操作者预先准备。
 
-前置条件：已加载文档；已绑定匹配的地图；当前控制者为 Agent；无其他设备操作；
-引用最近一次、同 epoch 且不超过 5 秒的截图。当前实机地图验证白名单仍为普通 1-7。
-调用者应从截图核对关卡和战前界面；工具会拒绝已识别出的战斗 HUD，
-但 `unknown` 不等于已认证的编队界面，错误界面仍可能导致原生重试或失败。
+执行前须加载文档、绑定匹配地图并取得 Agent 控制权。请求引用当前 epoch 下最近一次且不超过 5 秒的截图。运行时需要支持输入安全接口。服务重新截图并识别演习按钮和编队标志，Worker 和原生点击层再次核对。编队界面可能没有关卡编号，因此实际关卡仍由操作者核对。当前实机地图验证范围为普通 1-7。
 
 立即返回 Operation，`operation_id` 同时作为 `run_id`。
 运行时独占整个输入通道，Agent 动作和新截图请求返回 BUSY；进度查询读取缓存。
@@ -75,9 +72,7 @@ Mock 明确返回 `mock_structural_only`，不冒充原生解析。
 }
 ```
 
-`formation=true` 只显式开启上游自动编队。成功路径未做实机认证；缺干员和编队错误有回调注入测试。
-普通 Copilot 使用上游 BattleStartAll，可能开始消耗理智的普通战斗；本次实机验收只在演习执行。
-不用药、不补信赖、不导航多关卡、不循环。
+传统和混合 Copilot 都通过 `BattleStartExercise` 启动一次演习。作业加载和混合修订均拒绝原始坐标点击、滑动、移动镜头及覆盖干员位置等动作，执行前还会核对关卡网格。可以通过 `get_screenshot` 的 `exercise_formation_verified` 确认界面是否通过识别。
 
 终态 Operation 包括 `native_task_outcome`、`input_execution`、`game_effect`、前后快照 ID、
 文档 ID 和进度。普通战术的 input_execution/game_effect 保持 unknown；
@@ -89,7 +84,8 @@ Mock 明确返回 `mock_structural_only`，不冒充原生解析。
 停止输入不会暂停游戏。要保持暂停，应在正常作业结束后单独调用 `pause_battle`，再断开。
 
 错误：`COPILOT_NOT_FOUND`、`STAGE_MISMATCH`、`STAGE_UNSUPPORTED`、
-`STALE_OBSERVATION`、`COPILOT_START_PRECONDITION`、`NATIVE_REJECTED`、`NATIVE_TASK_FAILED`、
+`STALE_OBSERVATION`、`COPILOT_START_PRECONDITION`、`INPUT_GUARD_UNAVAILABLE`、
+`INVALID_LOCATION`、`NATIVE_REJECTED`、`NATIVE_TASK_FAILED`、
 `DEVICE_DISCONNECTED`，以及通用会话、互斥、超时和取消错误。
 
 ## get_copilot_progress

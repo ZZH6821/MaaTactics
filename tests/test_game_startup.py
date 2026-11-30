@@ -122,7 +122,7 @@ def test_native_startup_checks_home_recognition(monkeypatch, home_visible):
         return {"native_task_id": 1, "native_task_outcome": "completed", "events": events}
 
     monkeypatch.setattr(driver, "_run_task", run_task)
-    params = {"client_type": "Official", "start_game_enabled": True}
+    params = {"client_type": "Official", "require_home": False}
     if home_visible:
         assert driver.start_game(params)["home_verified"]
     else:
@@ -130,4 +130,48 @@ def test_native_startup_checks_home_recognition(monkeypatch, home_visible):
             driver.start_game(params)
         assert failure.value.code == "GAME_HOME_UNVERIFIED"
         assert failure.value.effect_may_have_occurred
-    assert calls == [("StartUp", params), ("Custom", {"task_names": ["Home"]})]
+    assert calls == [
+        ("StartUp", {"client_type": "Official", "start_game_enabled": False}),
+        ("Custom", {"task_names": ["Home"]}),
+    ]
+
+
+def test_running_game_is_never_restarted_or_navigated_from_unknown_screen(monkeypatch):
+    driver = NativeDriver.__new__(NativeDriver)
+    driver.api = SimpleNamespace(resource_profile="full")
+    calls = []
+
+    def run_task(kind, params):
+        calls.append((kind, params))
+        return {"native_task_outcome": "completed", "events": []}
+
+    monkeypatch.setattr(driver, "_run_task", run_task)
+    with pytest.raises(TacticsError) as error:
+        driver.start_game({"client_type": "Official", "require_home": True})
+    assert error.value.code == "STARTUP_PRECONDITION"
+    assert calls == [("Custom", {"task_names": ["Home"]})]
+
+
+@pytest.mark.parametrize("processes", ["", "NAME\ncom.hypergryph.arknights", "NAME\nsystem_server"])
+async def test_startup_launches_only_when_process_is_verified_stopped(monkeypatch, processes):
+    calls = []
+
+    async def adb(executable, *args):
+        calls.append(args)
+        return processes if args[3] == "ps" else "Starting: Intent"
+
+    monkeypatch.setattr(startup, "_adb", adb)
+    profile = {"adb_path": "adb", "address": "fixture"}
+    settings = {"client_type": "Official"}
+    if not processes:
+        with pytest.raises(TacticsError) as error:
+            await startup.open_game_client(profile, settings)
+        assert error.value.code == "STARTUP_PRECONDITION"
+        assert len(calls) == 1
+    elif "arknights" in processes:
+        assert await startup.open_game_client(profile, settings) is True
+        assert len(calls) == 1
+    else:
+        assert await startup.open_game_client(profile, settings) is False
+        assert calls[1][3:5] == ("am", "start")
+        assert calls[1][-2:] == ("-p", "com.hypergryph.arknights")

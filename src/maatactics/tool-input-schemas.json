@@ -372,6 +372,7 @@
         },
         "formation": {
           "type": "boolean",
+          "const": false,
           "default": false
         },
         "timeout_ms": {

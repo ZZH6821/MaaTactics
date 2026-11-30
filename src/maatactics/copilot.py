@@ -84,14 +84,54 @@ def prepare_document(document: dict[str, Any]) -> CopilotDocument:
         action_type = action.get("type", "Deploy")
         if not isinstance(action_type, str) or action_type not in ACTION_ALIASES:
             raise TacticsError("CAPABILITY_UNSUPPORTED", f"Unknown action type at actions[{index}]")
-        if ACTION_ALIASES[action_type] in {"DrawCard", "CheckIfStartOver"}:
-            raise TacticsError("CAPABILITY_UNSUPPORTED", "SSS and restart actions are outside P3")
+        kind = ACTION_ALIASES[action_type]
+        if kind in {
+            "Click",
+            "Swipe",
+            "DrawCard",
+            "CheckIfStartOver",
+            "MoveCamera",
+            "SetUnitLocation",
+        }:
+            raise TacticsError(
+                "CAPABILITY_UNSUPPORTED", f"Unsafe input or state override at actions[{index}]"
+            )
+        if kind in {"Deploy", "UseSkill", "Retreat", "BulletTime", "SkillUsage"}:
+            if "location" in action:
+                location = action["location"]
+                if (
+                    not isinstance(location, list)
+                    or len(location) != 2
+                    or any(type(value) is not int or value < 0 for value in location)
+                ):
+                    raise TacticsError("COPILOT_INVALID", f"Invalid location at actions[{index}]")
+            if (kind == "Deploy" or "location" not in action) and (
+                not isinstance(action.get("name"), str) or not action["name"].strip()
+            ):
+                raise TacticsError("COPILOT_INVALID", f"Missing name at actions[{index}]")
+            if kind == "Deploy" and "location" not in action:
+                raise TacticsError(
+                    "COPILOT_INVALID", f"Missing deployment tile at actions[{index}]"
+                )
     minimum = document.get("minimum_required")
     if minimum is not None and (
         not isinstance(minimum, str) or not re.fullmatch(r"v?\d+\.\d+\.\d+", minimum)
     ):
         raise TacticsError("COPILOT_INVALID", "minimum_required must be a three-part version")
     return CopilotDocument(encoded, hashlib.sha256(encoded).hexdigest(), stage, len(actions))
+
+
+def check_action_tiles(document: dict, stage: dict) -> None:
+    for index, action in enumerate(document["actions"]):
+        kind = ACTION_ALIASES[action.get("type", "Deploy")]
+        if kind in {"Deploy", "UseSkill", "Retreat", "BulletTime", "SkillUsage"} and (
+            "location" in action
+        ):
+            x, y = action["location"]
+            if x >= stage["width"] or y >= stage["height"]:
+                raise TacticsError(
+                    "INVALID_LOCATION", f"Tile outside the bound map at actions[{index}]"
+                )
 
 
 def check_minimum_version(document: CopilotDocument, validation: dict) -> None:

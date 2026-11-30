@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+from maatactics.copilot import check_action_tiles
 from maatactics.domain import TacticsError
 
 
@@ -28,17 +29,18 @@ class HybridSupport:
                     "RESUME_VALIDATION_FAILED",
                     "Observed native context no longer matches the checkpoint",
                 )
-        if before.pause_observation["state"] == "unknown":
+        observed = before.battle_input_state
+        if observed == "unknown":
             raise TacticsError(
                 "RESUME_VALIDATION_FAILED", "Battle HUD cannot be aligned; no toggle issued"
             )
-        issued = before.pause_observation["state"] != desired
+        issued = observed != desired
         if issued:
-            await self.backends[session.session_id].toggle_battle_pause()
+            await self.backends[session.session_id].toggle_battle_pause(observed)
         for _ in range(3):
-            after = await self._capture(session)
+            after = await self._capture_after_input(session, issued=issued)
             operation.after_snapshot_id = after.snapshot_id
-            if after.pause_observation["state"] == desired:
+            if after.battle_input_state == desired:
                 return {
                     "game_paused": desired == "paused",
                     "game_effect": "verified",
@@ -81,6 +83,7 @@ class HybridSupport:
                     "RESOURCE_TOO_LARGE", "Revision edits exceed the native command bound"
                 )
             revision, plan = run.prepare_revision(args["edits"])
+            check_action_tiles(plan["document"], session.stage)
         if kind == "resume_copilot":
             frame = self.frames.get(args["expected_snapshot_id"])
             if (

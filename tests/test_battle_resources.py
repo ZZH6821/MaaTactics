@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -7,7 +8,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageDraw
 
+from maatactics.backends.maacore.abi import MaaCoreABI
 from maatactics.backends.maacore.resources import MARKER, file_info, verify_battle_resources
 
 
@@ -120,3 +123,78 @@ finally:
     run("reject", compact, full, "old-resources")
     (copied / "resource/onnx/skill_ready_cls.onnx").unlink()
     run("reject", compact, copied, "missing-model")
+
+
+@pytest.mark.native
+def test_native_input_guard_recognizes_exercise_without_admitting_normal_formation(tmp_path):
+    runtime = os.getenv("MAATACTICS_P6_NATIVE_RUNTIME")
+    resources = os.getenv("MAATACTICS_P6_RESOURCE_ROOT")
+    if not runtime or not resources:
+        pytest.skip("Provide the guarded compact runtime and battle-v1 resources")
+    resources = Path(resources)
+    api = MaaCoreABI(Path(runtime), resources)
+    try:
+        assert api.input_guard_version == 1
+        api.initialize(tmp_path)
+        assert not api.lib.AsstConnected(api.handle)
+        assert api.append("Custom", {"task_names": ["BattleStartNormal"]}) == 0
+
+        templates = resources / "resource/template/Battle"
+        quick_formation = templates / "Formation/BattleQuickFormation/BattleQuickFormation.png"
+
+        def observe(frame):
+            buffer = io.BytesIO()
+            frame.save(buffer, "PNG")
+            return api.observe(buffer.getvalue())["vision"]
+
+        for task, exercise in (("BattleStartExercise", True), ("BattleStartNormal", False)):
+            frame = Image.new("RGB", (1280, 720))
+            with Image.open(templates / "StartButton" / f"{task}.png") as button:
+                frame.paste(button, (1040, 370))
+            assert observe(frame)["exercise_formation"] is False
+            with Image.open(quick_formation) as formation:
+                frame.paste(formation, (868, 18))
+            vision = observe(frame)
+            assert vision["exercise_formation"] is exercise
+            assert vision["verified_battle_hud"] is False
+
+        frame = Image.new("RGB", (1280, 720))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((680, 5, 689, 14), fill=(60, 180, 240))
+        draw.rectangle((485, 5, 494, 14), fill=(230, 100, 40))
+        draw.rectangle((1190, 40, 1194, 65), fill="white")
+        draw.rectangle((1201, 40, 1205, 65), fill="white")
+        assert observe(frame)["verified_battle_hud"] is False
+    finally:
+        api.close()
+
+
+@pytest.mark.native
+def test_full_runtime_loads_the_roster_input_guard_without_device(tmp_path):
+    runtime = os.getenv("MAATACTICS_NATIVE_RUNTIME")
+    if not runtime:
+        pytest.skip("Provide a full MaaCore runtime")
+    code = """
+import sys
+from pathlib import Path
+
+from maatactics.backends.maacore.abi import MaaCoreABI
+
+runtime, user = map(Path, sys.argv[1:])
+api = MaaCoreABI(runtime)
+try:
+    api.initialize(user, guard_roster=True)
+    assert api.roster_input_guard and not api.lib.AsstConnected(api.handle)
+    assert api.append('Custom', {'task_names': ['OperBoxBegin', 'OperBoxSlowlySwipeToTheRight']}) > 0
+finally:
+    api.close()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, runtime, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
