@@ -6,14 +6,16 @@ MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战�
 
 `maatactics-mcp` 由 `pyproject.toml` 注册，进入 `server.main()`。`--mock` 注入生成测试画面的 `MockBackend`，供无设备验证。`--config` 从本地 TOML 读取设备配置及 `data_root`，注入 `MaaCoreBackend`。`serve()` 在 stdio 退出时关闭应用服务。 [命令注册](../pyproject.toml) · [MCP 入口](../src/maatactics/adapters/mcp/server.py) · [配置示例](../configs/example.toml)
 
-调用方向为 MCP 适配器 → `TacticsService` → `BattleBackend` 端口 → Mock 或 MaaCore。真实设备路径再经进程间 RPC → `NativeDriver` → `MaaCoreABI` → MaaCore 原生任务与设备控制器。Worker 经 RPC 回传任务结果和进度事件，MCP 进程通过应用服务组织回执。
+调用方向为 MCP 适配器 → `TacticsService` → 应用用例。用例通过 `SessionCoordinator` 校验与调度会话操作，并通过 `BattleBackend` 端口访问 Mock 或 MaaCore。真实设备路径再经进程间 RPC → `NativeDriver` → `MaaCoreABI` → MaaCore 原生任务与设备控制器。Worker 经 RPC 回传任务结果和进度事件，MCP 进程通过应用服务组织回执。
 
 | 代码 | 当前职责 |
 | --- | --- |
 | [MCP 适配器](../src/maatactics/adapters/mcp/server.py) · [工具 Schema](../src/maatactics/tool-input-schemas.json) | 注册工具及 Resources，校验工具参数结构，转换结构化结果、错误和图像内容。Resource 的归属及缓存有效期由应用服务处理。 |
-| [应用服务](../src/maatactics/application.py) · [领域模型](../src/maatactics/domain.py) | `TacticsService.call()` 分派设备连接与唤醒、战斗与观察、传统 Copilot 和名单请求。服务维护当前会话、操作、截图缓存和输入调度。`Session`、`Operation`、`Snapshot` 分别保存会话状态、操作回执和画面证据。 |
+| [应用服务](../src/maatactics/application.py) · [领域模型](../src/maatactics/domain.py) | `TacticsService.call()` 分派设备、会话、战斗、观察、Copilot 和名单请求，组织 Resource 响应。`Session`、`Operation`、`Snapshot` 分别保存会话状态、操作回执和画面证据。 |
+| [会话协调器](../src/maatactics/session_coordinator.py) | `SessionCoordinator` 管理当前会话及其后端、操作回执和截图缓存，处理去重、`epoch` 与快照校验、输入执行权预留、停止、断开及上下文失效。 |
+| [设备用例](../src/maatactics/device_service.py) | `DeviceUseCases` 校验本地设备配置和已有会话的唤醒能力，处理冷连接、唤醒和同配置会话复用。设备操作通过会话协调器调度，ADB 和原生启动细节由 MaaCore 后端处理。 |
 | [观察模块](../src/maatactics/observers/) | `pause.py` 从 PNG 识别暂停状态，`native.py` 将原生观察合并到结构化战场状态。应用服务保留截图采集时间和分析时间，区分视觉识别、引擎位置估计和动作意图。 |
-| [Copilot 文档](../src/maatactics/copilot.py) · [混合控制](../src/maatactics/hybrid_service.py) · [混合状态](../src/maatactics/hybrid.py) | `copilot.py` 校验原格式 JSON、保留不可变文档并汇总回调进度。`TacticsService` 继承 `HybridSupport`，后者调用服务的会话和调度方法实施交权、修订和恢复。`HybridRun` 保存检查点和计划修订。 |
+| [Copilot 文档](../src/maatactics/copilot.py) · [混合控制](../src/maatactics/hybrid_service.py) · [混合状态](../src/maatactics/hybrid.py) | `copilot.py` 校验原格式 JSON、保留不可变文档并汇总回调进度。`TacticsService` 继承 `HybridSupport`，后者通过会话协调器调度交权、修订和恢复，并处理混合控制的状态迁移。`HybridRun` 保存检查点和计划修订。 |
 | [账号干员名单用例](../src/maatactics/roster_service.py) · [名单存储](../src/maatactics/roster.py) | `TacticsService.call()` 将离线读取和扫描分派给名单用例。用例检查账号配置、扫描能力和画面，调用后端的 `scan_operator_roster()`。`RosterStore` 校验并按本地账号别名原子替换 `data_root/rosters/account-<key>.json`，缺少已保存干员时保留旧记录。离线读取直接访问存储。 |
 | [后端端口](../src/maatactics/ports.py) · [Mock](../src/maatactics/backends/mock.py) · [MaaCore 适配器](../src/maatactics/backends/maacore/backend.py) | `BattleBackend` 定义应用层所需的设备、观察和任务操作。Mock 在进程内生成确定性画面及结果。MaaCore 适配器核对运行库、管理 Worker 生命周期和 RPC，并通过 [启动模块](../src/maatactics/backends/maacore/startup.py) 等待 ADB 就绪和启动指定客户端。 |
 | [Worker](../src/maatactics/backends/maacore/worker.py) · [ABI](../src/maatactics/backends/maacore/abi.py) · [资源校验](../src/maatactics/backends/maacore/resources.py) | Worker 隔离设备会话的原生句柄，通过 `MaaCoreABI` 绑定 C API、加载资源、启动任务并处理回调。加载 `battle-v1` 资源前先核对清单摘要和文件。Copilot 加载使用独立的 [无设备校验进程](../src/maatactics/backends/maacore/copilot_validation.py)，只验证任务能否入队。 |
@@ -25,18 +27,18 @@ MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战�
 以下是已连接设备、绑定关卡并取得截图后，常规单步 `deploy_operator` 的调用链。混合接管使用后述的原生控制通道。
 
 1. `create_server()` 注册的 `call_tool()` 根据工具 Schema 校验参数，然后调用 `TacticsService.call()`。会话、关卡和画面是否仍可用于输入，在应用服务内判定。 [MCP 适配器](../src/maatactics/adapters/mcp/server.py)
-2. `call()` 检查会话及去重记录、`epoch`、输入执行权、运行时能力和关卡坐标。`expected_snapshot_id` 必须指向当前会话及 `epoch` 的最新截图，且截图年龄至多 5 秒。随后 `_new_operation()` 预留执行权并返回操作回执。后台 `_run()` 在时限内执行，先重新采图确认正在运行的战斗 HUD，再调用 `backend.execute()`。 [操作调度与战术分支](../src/maatactics/application.py)
+2. `call()` 通过会话协调器检查去重记录、`epoch` 和输入执行权，再检查运行时能力和关卡坐标。`expected_snapshot_id` 必须指向当前会话及 `epoch` 的最新截图，且截图年龄至多 5 秒。随后 `schedule()` 预留执行权并返回操作回执。后台操作在时限内执行，先重新采图确认正在运行的战斗 HUD，再调用 `backend.execute()`。 [会话协调器](../src/maatactics/session_coordinator.py) · [战术分支](../src/maatactics/application.py)
 3. `MaaCoreBackend.execute()` 经进程间管道发送 `execute` RPC。`worker_main()` 启动的 `_serve()` 将常规命令交给执行线程。`NativeDriver.execute()` 重新取图，核对输入保护版本、战斗 HUD 和运行状态，再用 `_run_task()` 提交 `SingleStep`。 [MaaCore 适配器](../src/maatactics/backends/maacore/backend.py) · [Worker](../src/maatactics/backends/maacore/worker.py)
 4. `MaaCoreABI.append()` 通过 `AsstAppendTask` 入队，Worker 调用 `AsstStart`。原生 `SingleStepBattleProcessTask` 按关卡修订使用实例内的 `TacticalBattleTask`。`battle-v1` 的 `BattleHelper` 在部署拖动及方向拖动前复核战斗画面并检查停止信号。 [C API 绑定](../src/maatactics/backends/maacore/abi.py) · [持久上下文补丁](../native/maacore/patches/0001-p4-tactical-context.patch) · [原生输入保护补丁](../native/maacore/patches/0004-device-input-safety.patch)
 5. Worker 汇总原生任务事件，应用服务保存动作前后截图 ID。客户端以 `get_operation` 查询终态，通过截图 Resource 复核效果。常规单步完成时，回执同时记录 `lifecycle=completed` 和 `game_effect=unknown`。 [操作与 Resource](../src/maatactics/application.py) · [stdio 协议回归](../tests/test_mcp_protocol.py)
 
 ## 会话与输入执行权
 
-- 一个服务进程只有一个当前设备会话。`connect_device` 要求先断开非关闭会话。`start_game` 可复用同一设备配置下空闲且支持唤醒的会话，唤醒、扫描、战斗控制、单步动作和 Copilot 共用该会话的输入执行权。 [会话连接](../src/maatactics/application.py)
-- `active_operation_id` 表示前台操作占位，`control_owner` 表示 Agent、Copilot 或交接过程的控制权。新操作还会避开正在取图的读任务及停止流程。同一会话内重复提交相同工具和参数会返回已有回执，复用 `request_id` 提交不同请求会返回 `REQUEST_CONFLICT`。`epoch` 随关卡绑定、上下文失效和混合交权等变化，客户端需按新 `epoch` 重新观察。 [调度与状态](../src/maatactics/application.py) · [会话模型](../src/maatactics/domain.py)
-- 名单扫描经应用服务检查会话、最新截图和输入执行权，通过同一调度处理超时与取消。扫描用例在保存前确认会话未收到停止请求，保存成功后调用应用服务清除当前关卡和截图，并在操作结果中返回更新的 `epoch`。 [扫描用例](../src/maatactics/roster_service.py) · [操作调度](../src/maatactics/application.py)
+- 一个服务进程只有一个当前设备会话。`connect_device` 要求先断开非关闭会话。`start_game` 可复用同一设备配置下空闲且支持唤醒的会话，唤醒成功后清除原战斗上下文。唤醒、扫描、战斗控制、单步动作和 Copilot 共用该会话的输入执行权。 [设备用例](../src/maatactics/device_service.py)
+- `active_operation_id` 表示前台操作占位，`control_owner` 表示 Agent、Copilot 或交接过程的控制权。新操作还会避开正在取图的读任务及停止流程。同一会话内重复提交相同工具和参数会返回已有回执，复用 `request_id` 提交不同请求会返回 `REQUEST_CONFLICT`。`epoch` 随关卡绑定、上下文失效和混合交权等变化，客户端需按新 `epoch` 重新观察。 [会话协调器](../src/maatactics/session_coordinator.py) · [会话模型](../src/maatactics/domain.py)
+- 名单扫描通过会话协调器检查会话、最新截图和输入执行权，并处理超时与取消。扫描用例在保存前确认会话未收到停止请求，保存成功后调用会话协调器清除当前关卡和截图，并在操作结果中返回更新的 `epoch`。 [扫描用例](../src/maatactics/roster_service.py)
 - 混合 Copilot 在同一 Worker 的原生安全同步点让权。`pause_copilot` 等待原生暂停，确认游戏已暂停才交给 Agent。接管期间单步经 `hybrid_command()` 发往同一原生上下文。应用层仍检查画面，部署、技能或撤退要求游戏处于运行状态。`resume_copilot` 校验检查点、修订、动作序号和最新画面，预留前台操作，确认游戏处于运行状态后再提交原生恢复。 [混合调度](../src/maatactics/hybrid_service.py) · [原生命令补丁](../native/maacore/patches/0002-p5-hybrid-control.patch) · [混合控制接口](p5-interface.md)
-- 设备操作超时、取消或失败时，服务通常调用 `_quiesce()` 停止后端并使战斗上下文失效。`stop_operations` 和 `disconnect_device` 经过串行控制流程取消运行中的任务。Worker 关闭输入接纳并调用 `AsstStop`，断开还会销毁句柄并退出 Worker。清理超时时父进程可终止 Worker。已发出的触控不可撤回，停止也无法代替游戏内暂停。 [应用清理](../src/maatactics/application.py) · [Worker 停止与退出](../src/maatactics/backends/maacore/worker.py) · [父进程回收](../src/maatactics/backends/maacore/backend.py)
+- 设备操作超时、取消或失败时，会话协调器通常停止后端并使战斗上下文失效。冷连接或冷唤醒中断时，协调器先关闭后端，再释放执行权并记录操作终态，仍可查询故障会话和回执。`stop_operations` 和 `disconnect_device` 经过串行控制流程取消运行中的任务，也会等待已开始的操作清理。Worker 关闭输入接纳并调用 `AsstStop`，断开还会销毁句柄并退出 Worker。清理超时时父进程可终止 Worker。已发出的触控不可撤回，停止也无法代替游戏内暂停。 [会话清理](../src/maatactics/session_coordinator.py) · [Worker 停止与退出](../src/maatactics/backends/maacore/worker.py) · [父进程回收](../src/maatactics/backends/maacore/backend.py)
 
 ## 各层校验
 

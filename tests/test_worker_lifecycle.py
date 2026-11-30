@@ -56,6 +56,58 @@ def progress_worker(connection, _directory):
             return
 
 
+def startup_fault_worker(connection, _directory):
+    initialize = connection.recv()
+    connection.send(
+        {"id": initialize["id"], "result": {"backend": "fault-fixture", "resource_profile": "full"}}
+    )
+    request = connection.recv()
+    if request["command"] == "start_game":
+        os._exit(23)
+
+
+async def test_worker_exit_during_cold_start_leaves_queryable_failure(tmp_path, monkeypatch):
+    from maatactics.backends.maacore import backend as module
+
+    async def device_ready(_profile, _settings):
+        return None
+
+    async def game_already_running(_profile, _settings):
+        return True
+
+    monkeypatch.setattr(module, "worker_main", startup_fault_worker)
+    monkeypatch.setattr(module, "wait_for_device", device_ready)
+    monkeypatch.setattr(module, "open_game_client", game_already_running)
+    library = tmp_path / library_name()
+    library.write_bytes(b"startup IPC fixture")
+    profile = {
+        "runtime_root": str(tmp_path),
+        "adb_path": sys.executable,
+        "expected_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+        "startup": {"client_type": "Official"},
+    }
+    backend = MaaCoreBackend(tmp_path / "workers")
+    service = TacticsService(lambda: backend, {"fault": profile}, limits_enabled=False)
+    args = {"device_profile": "fault", "request_id": "wake"}
+    try:
+        receipt = await service.call("start_game", args)
+        await asyncio.wait_for(service.tasks[receipt["operation_id"]], 6)
+        ref = {"session_id": receipt["session_id"]}
+        result = await service.call(
+            "get_operation", {**ref, "operation_id": receipt["operation_id"]}
+        )
+        assert result["lifecycle"] == "failed" and result["error"]["code"] == "DEVICE_DISCONNECTED"
+        assert result["error"]["effect_may_have_occurred"]
+        assert await service.call("start_game", args) == result
+        status = await service.call("get_session_status", ref)
+        assert status["status"] == "faulted" and status["active_operation_id"] is None
+        assert not status["connected"]
+        assert backend.process is None and backend.exit_code == 23
+        assert not backend.pending
+    finally:
+        await service.close()
+
+
 def hybrid_fault_worker(connection, _directory):
     checkpoint = {
         "checkpoint_id": "1:1",

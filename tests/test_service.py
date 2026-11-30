@@ -190,3 +190,15 @@ async def test_stopping_closed_session_does_not_reopen_it(service):
     again = await service.call("stop_operations", {"session_id": ref["session_id"]})
     assert again["operation_id"] == closed["operation_id"]
     assert service.sessions[ref["session_id"]].status == "closed"
+
+
+async def test_stop_queued_after_disconnect_keeps_session_closed(service):
+    ref = await ready(service)
+    closed = await service.call("disconnect_device", {"session_id": ref["session_id"]})
+    stop = await service.call("stop_operations", {"session_id": ref["session_id"]})
+    closed_result = await wait_operation(service, closed)
+    stop_result = await wait_operation(service, stop)
+    assert stop_result["lifecycle"] == "completed"
+    assert stop_result["result"] == closed_result["result"]
+    status = await service.call("get_session_status", {"session_id": ref["session_id"]})
+    assert status["status"] == "closed" and not status["connected"]
