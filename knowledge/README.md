@@ -6,6 +6,7 @@
 
 - [游戏数据基础与作业排轴](prts-game-data.md)依据修订 **447894**，用于计算练度、输出、费用、技能、位移及其阈值。
 - [作战机制与作业改良](prts-combat-mechanics.md)依据修订 **441625**，用于排查索敌、命中、波次、站位及代理复现差异。
+- [特殊机制与作业排轴](prts-special-mechanics.md)依据修订 **455866**，用于核对光环、伤害取消、控制、环境、形态和特殊路线的触发条件。
 
 ## 信息源
 
@@ -16,7 +17,7 @@
 | [ArknightsGameData][game-data] | 首选机读研究源。国服关卡配置可查地块、路线、刷怪动作，数据表可查干员、技能和模组。 | 社区解析镜像。更新提交注明客户端版本和数据版本，适合锁定快照。按实际需要读取文件。 |
 | [ArknightsAssets/ArknightsGamedata][assets-data] | 自动更新的社区数据镜像，包含 `cn`、`bili`、`en`、`jp`、`kr`、`tw` 目录。可交叉核对关卡、敌人、干员、技能和模组数据。 | 按目标服务器选目录，记录 Git 提交和该服数据版本。国服官方渠道使用 `cn/gamedata`。 |
 | [ArknightsGameResource][game-resource] | 补查机读字段、关卡索引或其他镜像缺失的文件。 | 社区镜像。先核对数据版本。可用不同镜像检查解析差异，同源字段的一致性只说明该项解析一致。 |
-| [PRTS Wiki 作战机制][prts-mechanics]、[游戏数据基础][prts-data]及对应关卡、干员、敌人页 | 查中文术语、数值算法、难度修正及实战判定。 | [机制笔记](#prts-机制笔记)收录两页的固定修订、章节和作业验证方法。涉及具体关卡时记录适用难度和例外，影响作业成败的推断用演习确认。 |
+| [PRTS Wiki 作战机制][prts-mechanics]、[游戏数据基础][prts-data]、[特殊机制][prts-special]及对应关卡、干员、敌人页 | 查中文术语、数值算法、难度修正及实战判定。 | [机制笔记](#prts-机制笔记)收录固定修订、章节和作业验证方法。涉及具体关卡时记录适用难度和例外，影响作业成败的推断用演习确认。 |
 | [PRTS.Map][prts-map] | 人工查看地形、敌人路线和布阵。 | 地图覆盖随站点更新。部署动作仍按 MAA 坐标和当前画面确认。 |
 | [PRTS Plus][copilots] | 查玩家作业，从中提取部署顺序、分组和触发条件的候选改法。 | 记录作业 ID、作者、关卡和练度要求。用于本机前，核对编队与地图并先跑演习。[MAA 作业说明][maa-manual] |
 | [MaaTactics 实机验收](../docs/p5-acceptance.md)和[本地干员名册](../docs/usage.md#账号干员识别) | 分别确认改动的实际效果和账号可用的干员、精英阶段、等级、潜能。 | OCR 字段可能缺失或误识别。候选作业要求的技能、模组等练度应按实际编队确认。 |
@@ -54,6 +55,7 @@ PRTS Wiki 对站点原创内容默认采用 CC BY-NC-SA 4.0，并单列游戏原
 [game-resource]: https://github.com/yuanyan3060/ArknightsGameResource#声明
 [prts-mechanics]: https://prts.wiki/w/作战机制
 [prts-data]: https://prts.wiki/w/游戏数据基础
+[prts-special]: https://prts.wiki/w/特殊机制
 [prts-map]: https://mapcn.ark-nights.com/
 [prts-17]: https://prts.wiki/w/1-7
 [prts-license]: https://prts.wiki/w/MediaWiki:Copyright
