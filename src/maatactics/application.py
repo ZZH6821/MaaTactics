@@ -10,16 +10,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from maatactics.battle_service import BATTLE_TOOLS, BattleUseCases
-from maatactics.copilot import (
-    CopilotDocument,
-    check_action_tiles,
-    check_minimum_version,
-    initial_progress,
-    prepare_document,
-    record_progress,
-)
+from maatactics.copilot_service import CopilotUseCases
 from maatactics.device_service import DeviceUseCases
-from maatactics.domain import Operation, Session, Snapshot, TacticsError
+from maatactics.domain import Session, Snapshot, TacticsError
 from maatactics.hybrid import HybridRun
 from maatactics.hybrid_service import HybridSupport
 from maatactics.ports import BattleBackend
@@ -43,11 +36,11 @@ class TacticsService(HybridSupport):
         self.devices = DeviceUseCases(
             self.coordinator, backend_factory, profiles, roster_enabled=data_root is not None
         )
-        self.copilots: dict[str, dict[str, tuple[CopilotDocument, dict]]] = defaultdict(dict)
         self._rates: dict[str, deque] = defaultdict(deque)
         self.battle = BattleUseCases(
             self.coordinator, capture_interval=capture_interval, rate=self._rate
         )
+        self.copilot = CopilotUseCases(self.coordinator, self.battle, rate=self._rate)
         self.rosters = RosterStore(data_root) if data_root is not None else None
 
     @property
@@ -110,22 +103,7 @@ class TacticsService(HybridSupport):
             self._rate("operation", 5)
             return coordinator.get_operation(session, args["operation_id"]).public()
         if kind == "get_copilot_progress":
-            self._rate("copilot_progress", 5)
-            operation = coordinator.get_operation(session, args["run_id"])
-            if operation.kind != "start_copilot":
-                raise TacticsError("OPERATION_NOT_FOUND", "run_id is not a Copilot run")
-            hybrid = coordinator.hybrid_runs.get(session.session_id)
-            if hybrid and hybrid.run_id == operation.operation_id:
-                if hybrid.active:
-                    state = await coordinator.backend(session).hybrid_state()
-                    if hybrid.active:
-                        hybrid.state = state
-                operation.result["hybrid"] = hybrid.state
-            return {
-                **operation.public(),
-                "run_id": operation.operation_id,
-                "progress": operation.result.get("progress", initial_progress()),
-            }
+            return await self.copilot.progress(session, args["run_id"])
         if kind == "cancel_operation":
             return coordinator.cancel(session, args["operation_id"])
         if kind == "stop_operations":
@@ -134,115 +112,45 @@ class TacticsService(HybridSupport):
             return coordinator.disconnect(session)
         if kind in BATTLE_TOOLS:
             return await self.battle.call(session, kind, args)
-        if kind not in {"load_copilot", "start_copilot", "scan_operator_roster"}:
-            raise TacticsError("CAPABILITY_UNSUPPORTED", f"Unsupported tool: {kind}")
-        duplicate = coordinator.prepare_operation(session, kind, args)
+        if kind == "load_copilot":
+            return self.copilot.load(session, args)
+        if kind == "start_copilot":
+            if args.get("hybrid", False):
+                return self._start_hybrid_copilot(session, args)
+            return self.copilot.start(session, args)
+        if kind == "scan_operator_roster":
+            duplicate = coordinator.prepare_operation(session, kind, args)
+            if duplicate:
+                return duplicate
+            return scan_operator_roster(session, args, self.rosters, coordinator)
+        raise TacticsError("CAPABILITY_UNSUPPORTED", f"Unsupported tool: {kind}")
+
+    def _start_hybrid_copilot(self, session: Session, args: dict) -> dict:
+        coordinator = self.coordinator
+        duplicate = coordinator.prepare_operation(session, "start_copilot", args)
         if duplicate:
             return duplicate
-        if kind == "load_copilot":
-            document = prepare_document(args["document"])
-            documents = self.copilots[session.session_id]
-            if document.copilot_id not in documents and len(documents) >= 16:
-                raise TacticsError("SESSION_LIMIT", "At most 16 Copilot documents per session")
-
-            async def load_copilot(operation: Operation) -> dict:
-                existing = documents.get(document.copilot_id)
-                validation = (
-                    existing[1]
-                    if existing
-                    else await coordinator.backend(session).validate_copilot(document.json())
-                )
-                check_minimum_version(document, validation)
-                documents[document.copilot_id] = (document, validation)
-                return {
-                    **document.public(),
-                    "validation": validation,
-                    "document_uri": f"maatactics://sessions/{session.session_id}/copilots/{document.copilot_id}.json",
-                }
-
-            return coordinator.schedule(
-                session, kind, args, args.get("timeout_ms", 60000), load_copilot
+        stage = self.copilot.require_exercise_context(session, args)
+        if "hybrid_control_v1" not in session.runtime_fingerprint.get("battle_features", []):
+            raise TacticsError(
+                "CAPABILITY_UNSUPPORTED", "Runtime has no verified hybrid-control capability"
             )
-        if kind == "start_copilot":
-            coordinator.require_input_guard(session)
-            stage = coordinator.require_agent_stage(session)
-            coordinator.require_snapshot(session, args["expected_snapshot_id"])
-            if args.get("formation", False):
-                raise TacticsError("CAPABILITY_UNSUPPORTED", "Prepare the exercise squad manually")
-            hybrid_enabled = args.get("hybrid", False)
-            if hybrid_enabled and "hybrid_control_v1" not in session.runtime_fingerprint.get(
-                "battle_features", []
-            ):
-                raise TacticsError(
-                    "CAPABILITY_UNSUPPORTED", "Runtime has no verified hybrid-control capability"
-                )
-            stored = self.copilots[session.session_id].get(args["copilot_id"])
-            if not stored:
-                raise TacticsError("COPILOT_NOT_FOUND", "Load this document in the current session")
-            document, validation = stored
-            if document.stage_name not in (
-                stage.get("stage_id"),
-                stage.get("code"),
-                stage.get("level_id"),
-            ):
-                raise TacticsError("STAGE_MISMATCH", "Copilot stage does not match the bound map")
-            run_document = document.json()
-            check_action_tiles(run_document, stage)
 
-            async def execute_copilot(operation: Operation) -> dict:
-                progress = initial_progress()
-                operation.result = {
-                    "copilot_id": document.copilot_id,
-                    "run_id": operation.operation_id,
-                    "progress": progress,
-                    "validation": validation,
-                }
-                session.control_owner = "copilot"
-                try:
-                    before = await self.battle.capture(session)
-                    operation.before_snapshot_id = before.snapshot_id
-                    if (
-                        before.vision.get("exercise_formation") is not True
-                        or before.pause_observation["state"] != "unknown"
-                    ):
-                        raise TacticsError(
-                            "COPILOT_START_PRECONDITION",
-                            "Copilot requires a verified exercise formation",
-                        )
-                    if hybrid_enabled:
-                        run_document["stage_name"] = session.stage["stage_id"]
-                    arguments = (
-                        run_document,
-                        args.get("formation", False),
-                        lambda event: record_progress(progress, event),
-                    )
-                    result = (
-                        await coordinator.backend(session).execute_copilot(*arguments, hybrid=True)
-                        if hybrid_enabled
-                        else await coordinator.backend(session).execute_copilot(*arguments)
-                    )
-                    operation.after_snapshot_id = (
-                        await self.battle.capture_after_input(session)
-                    ).snapshot_id
-                    return {**operation.result, **result}
-                finally:
-                    # Copilot has private operator/skill caches; never resume a stale Agent context.
-                    coordinator.invalidate(session)
-
-            receipt = coordinator.schedule(
-                session, kind, args, args.get("timeout_ms", 600000), execute_copilot
+        async def execute(
+            document: dict, formation: bool, on_event: Callable[[dict], None]
+        ) -> dict:
+            document["stage_name"] = session.stage["stage_id"]
+            return await coordinator.backend(session).execute_copilot(
+                document, formation, on_event, hybrid=True
             )
-            if hybrid_enabled:
-                coordinator.hybrid_runs[session.session_id] = HybridRun(
-                    receipt["operation_id"], document
-                )
-            return receipt
 
-        return scan_operator_roster(session, args, self.rosters, coordinator)
+        receipt, document = self.copilot.schedule_run(session, args, stage, execute=execute)
+        coordinator.hybrid_runs[session.session_id] = HybridRun(receipt["operation_id"], document)
+        return receipt
 
     def _prune(self) -> None:
         for sid in self.coordinator.prune():
-            self.copilots.pop(sid, None)
+            self.copilot.discard_session(sid)
 
     def read_resource(self, uri: str) -> tuple[str, str | bytes]:
         self._prune()
@@ -266,10 +174,7 @@ class TacticsService(HybridSupport):
             result = session.public() if parts[1] == "status" else self.battle.state(session)
             return "application/json", json.dumps(result)
         if len(parts) == 3 and parts[1] == "copilots" and parts[2].endswith(".json"):
-            stored = self.copilots[session.session_id].get(parts[2][:-5])
-            if not stored:
-                raise TacticsError("COPILOT_NOT_FOUND", "Document is unknown or expired")
-            return "application/json", stored[0].encoded.decode("utf-8")
+            return "application/json", self.copilot.document_resource(session, parts[2][:-5])
         if len(parts) == 3 and parts[1] == "snapshots":
             frame_id, _, suffix = parts[2].rpartition(".")
             frame = self.battle.snapshot_resource(session, frame_id)
