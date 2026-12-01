@@ -65,8 +65,8 @@
 
 ### PR 6　将混合控制接入显式协调接口
 
-- [ ] 将混合启动、接管、修订和恢复归入 Copilot 模块，用显式协调调用替代 `HybridSupport` 继承。Copilot 管理作业修订和检查点，会话协调层管理输入执行权及会话状态迁移。
-- [ ] 将恢复时的快照、检查点及原生上下文校验接入新边界，在同一 Worker 中完成控制权移交。更新现行架构文档，记录合入后的依赖关系。
+- [x] 将混合启动、接管、修订和恢复归入 Copilot 模块，用显式协调调用替代 `HybridSupport` 继承。Copilot 管理作业修订和检查点，会话协调层管理输入执行权及会话状态迁移。[Copilot 用例](../src/maatactics/copilot_service.py) · [会话协调器](../src/maatactics/session_coordinator.py)
+- [x] 将恢复时的快照、检查点及原生上下文校验接入新边界，在同一 Worker 中完成控制权移交。更新现行架构文档，记录合入后的依赖关系。[现行架构](architecture.md#会话与输入执行权)
 - **验收时覆盖** Copilot → Agent → Copilot、跳过或替换动作、重复请求、过期检查点、恢复与作业结束竞态及 Worker 退出。恢复先预留输入权，再切换游戏状态和提交原生恢复命令。通过 MCP 查询修订 Resource。[接管回归](../tests/test_hybrid.py) · [修订 Resource 回归](../tests/test_hybrid_mcp.py) · [Worker 回归](../tests/test_worker_lifecycle.py)
 
 ## 合并验证

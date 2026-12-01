@@ -10,18 +10,16 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from maatactics.battle_service import BATTLE_TOOLS, BattleUseCases
-from maatactics.copilot_service import CopilotUseCases
+from maatactics.copilot_service import HYBRID_TOOLS, CopilotUseCases
 from maatactics.device_service import DeviceUseCases
 from maatactics.domain import Session, Snapshot, TacticsError
-from maatactics.hybrid import HybridRun
-from maatactics.hybrid_service import HybridSupport
 from maatactics.ports import BattleBackend
 from maatactics.roster import RosterStore
 from maatactics.roster_service import get_operator_roster, scan_operator_roster
 from maatactics.session_coordinator import SessionCoordinator
 
 
-class TacticsService(HybridSupport):
+class TacticsService:
     def __init__(
         self,
         backend_factory: Callable[[], BattleBackend],
@@ -63,10 +61,6 @@ class TacticsService(HybridSupport):
     def tasks(self) -> dict[str, asyncio.Task]:
         return self.coordinator.tasks
 
-    @property
-    def hybrid_runs(self) -> dict[str, HybridRun]:
-        return self.coordinator.hybrid_runs
-
     def _rate(self, key: str, maximum: int) -> None:
         if not self.limits_enabled:
             return
@@ -84,8 +78,6 @@ class TacticsService(HybridSupport):
         coordinator = self.coordinator
         coordinator.require_open()
         self._prune()
-        if kind in {"pause_copilot", "revise_copilot", "resume_copilot"}:
-            return await self._hybrid_tool(kind, args)
         if kind in {"connect_device", "start_game"}:
             return self.devices.connect_or_start(kind, args)
         if kind == "get_session_status":
@@ -115,38 +107,15 @@ class TacticsService(HybridSupport):
         if kind == "load_copilot":
             return self.copilot.load(session, args)
         if kind == "start_copilot":
-            if args.get("hybrid", False):
-                return self._start_hybrid_copilot(session, args)
             return self.copilot.start(session, args)
+        if kind in HYBRID_TOOLS:
+            return await self.copilot.handoff(session, kind, args)
         if kind == "scan_operator_roster":
             duplicate = coordinator.prepare_operation(session, kind, args)
             if duplicate:
                 return duplicate
             return scan_operator_roster(session, args, self.rosters, coordinator)
         raise TacticsError("CAPABILITY_UNSUPPORTED", f"Unsupported tool: {kind}")
-
-    def _start_hybrid_copilot(self, session: Session, args: dict) -> dict:
-        coordinator = self.coordinator
-        duplicate = coordinator.prepare_operation(session, "start_copilot", args)
-        if duplicate:
-            return duplicate
-        stage = self.copilot.require_exercise_context(session, args)
-        if "hybrid_control_v1" not in session.runtime_fingerprint.get("battle_features", []):
-            raise TacticsError(
-                "CAPABILITY_UNSUPPORTED", "Runtime has no verified hybrid-control capability"
-            )
-
-        async def execute(
-            document: dict, formation: bool, on_event: Callable[[dict], None]
-        ) -> dict:
-            document["stage_name"] = session.stage["stage_id"]
-            return await coordinator.backend(session).execute_copilot(
-                document, formation, on_event, hybrid=True
-            )
-
-        receipt, document = self.copilot.schedule_run(session, args, stage, execute=execute)
-        coordinator.hybrid_runs[session.session_id] = HybridRun(receipt["operation_id"], document)
-        return receipt
 
     def _prune(self) -> None:
         for sid in self.coordinator.prune():
@@ -188,16 +157,8 @@ class TacticsService(HybridSupport):
             and parts[3] == "revisions"
             and parts[4].endswith(".json")
         ):
-            run = self.hybrid_runs.get(session.session_id)
-            try:
-                revision = int(parts[4][:-5])
-                plan = run.revisions[revision] if run and run.run_id == parts[2] else None
-            except (ValueError, KeyError):
-                plan = None
-            if plan is None:
-                raise TacticsError("RESOURCE_EXPIRED", "Plan revision is unknown or expired")
-            return "application/json", json.dumps(
-                {"run_id": run.run_id, "revision": revision, **plan}, ensure_ascii=False
+            return "application/json", self.copilot.revision_resource(
+                session, parts[2], parts[4][:-5]
             )
         raise TacticsError("RESOURCE_NOT_FOUND", "Unknown resource URI")
 

@@ -1,4 +1,4 @@
-"""Worker-local hybrid runs and immutable plan revisions, without transport dependencies."""
+"""Checkpoints and immutable plan revisions for a Copilot run bound to one Worker."""
 
 import copy
 from dataclasses import dataclass, field
@@ -11,31 +11,42 @@ from maatactics.domain import TacticsError
 class HybridRun:
     run_id: str
     original: CopilotDocument
-    active: bool = True
     state: dict = field(default_factory=lambda: {"state": "preparing"})
     revisions: dict[int, dict] = field(default_factory=dict)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.revisions[1] = {"document": self.original.json(), "skipped_indices": []}
 
-    @property
-    def paused(self):
-        return self.active and self.state.get("state") == "paused"
+    def record_state(self, state: dict) -> None:
+        self.state = state
+
+    def invalidate(self) -> None:
+        self.state = {**self.state, "state": "invalidated"}
 
     @property
-    def checkpoint(self):
+    def paused(self) -> bool:
+        return self.state.get("state") == "paused"
+
+    @property
+    def checkpoint(self) -> dict:
         return self.state.get("checkpoint", {})
 
-    def check_lease(self, arguments):
+    @staticmethod
+    def lease_payload(arguments: dict) -> dict:
+        return {
+            key: arguments[key] for key in ("checkpoint_id", "plan_revision", "action_sequence")
+        }
+
+    def check_lease(self, arguments: dict) -> None:
         if not self.paused:
             raise TacticsError("HYBRID_NOT_PAUSED", "The hybrid run has not yielded control")
-        for key in ("checkpoint_id", "plan_revision", "action_sequence"):
-            if arguments[key] != self.checkpoint.get(key):
+        for key, value in self.lease_payload(arguments).items():
+            if value != self.checkpoint.get(key):
                 raise TacticsError(
                     "CHECKPOINT_MISMATCH", "Checkpoint or plan has changed; query progress"
                 )
 
-    def prepare_revision(self, edits):
+    def prepare_revision(self, edits: list[dict]) -> tuple[int, dict]:
         revision = self.checkpoint["plan_revision"]
         if len(self.revisions) >= 16:
             raise TacticsError("SESSION_LIMIT", "At most 16 plan revisions per run")
@@ -59,5 +70,5 @@ class HybridRun:
         plan["skipped_indices"] = sorted(skipped)
         return revision + 1, plan
 
-    def revision_uri(self, session_id, revision):
+    def revision_uri(self, session_id: str, revision: int) -> str:
         return f"maatactics://sessions/{session_id}/runs/{self.run_id}/revisions/{revision}.json"

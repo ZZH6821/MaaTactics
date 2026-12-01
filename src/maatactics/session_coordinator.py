@@ -6,9 +6,9 @@ import json
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 from maatactics.domain import Operation, Session, Snapshot, TacticsError, utc_now
-from maatactics.hybrid import HybridRun
 from maatactics.ports import BattleBackend
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out"}
@@ -33,6 +33,15 @@ def request_fingerprint(kind: str, args: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+@dataclass(frozen=True)
+class _HybridLane:
+    """Track the background operation and notify Copilot of native updates or invalidation."""
+
+    run_id: str
+    record_state: Callable[[dict], None]
+    invalidate: Callable[[], None]
+
+
 class SessionCoordinator:
     def __init__(self):
         self.sessions: dict[str, Session] = {}
@@ -40,7 +49,7 @@ class SessionCoordinator:
         self.current_session_id: str | None = None
         self.frames: OrderedDict[str, Snapshot] = OrderedDict()
         self.tasks: dict[str, asyncio.Task] = {}
-        self.hybrid_runs: dict[str, HybridRun] = {}
+        self._hybrid_lanes: dict[str, _HybridLane] = {}
         self._reader: asyncio.Task | None = None
         self._control_lock = asyncio.Lock()
         self._closing = False
@@ -121,6 +130,7 @@ class SessionCoordinator:
         frame = self.frames.get(snapshot_id)
         if (
             not frame
+            or frame.session_id != session.session_id
             or frame.snapshot_id != session.latest_snapshot_id
             or frame.epoch != session.epoch
             or frame.public()["age_ms"] > 5000
@@ -143,8 +153,7 @@ class SessionCoordinator:
         )
 
     def require_idle(self, session: Session) -> None:
-        hybrid = self.hybrid_runs.get(session.session_id)
-        if hybrid and hybrid.active and not hybrid.paused:
+        if session.session_id in self._hybrid_lanes and session.control_owner != "agent":
             raise TacticsError("BUSY", "Copilot has not yielded the execution lane", retryable=True)
         if self._lane_busy(session):
             raise TacticsError("BUSY", "A device operation is already in flight", retryable=True)
@@ -154,6 +163,60 @@ class SessionCoordinator:
     def require_handoff_lane(self, session: Session, run_id: str) -> None:
         if self._lane_busy(session, active_run_id=run_id):
             raise TacticsError("BUSY", "A foreground operation is in flight", retryable=True)
+
+    def register_hybrid_run(
+        self,
+        session: Session,
+        run_id: str,
+        *,
+        record_state: Callable[[dict], None],
+        invalidate: Callable[[], None],
+    ) -> None:
+        self._hybrid_lanes[session.session_id] = _HybridLane(run_id, record_state, invalidate)
+
+    def hybrid_run_active(self, session: Session, run_id: str) -> bool:
+        lane = self._hybrid_lanes.get(session.session_id)
+        return lane is not None and lane.run_id == run_id
+
+    def require_no_hybrid_run(self, session: Session, message: str) -> None:
+        if session.session_id in self._hybrid_lanes:
+            raise TacticsError("CHECKPOINT_ACTIVE", message)
+
+    def begin_copilot(self, session: Session) -> None:
+        self.check_stop_requested(session)
+        session.control_owner = "copilot"
+
+    def check_hybrid_operation(self, session: Session, operation: Operation, run_id: str) -> None:
+        self.check_stop_requested(session)
+        if not self.hybrid_run_active(session, run_id):
+            raise TacticsError("HYBRID_ENDED", "This hybrid run can no longer be resumed")
+        if session.active_operation_id != operation.operation_id:
+            raise TacticsError("BUSY", "Hybrid operation no longer holds the execution lane")
+
+    def begin_hybrid_handoff(self, session: Session, operation: Operation, run_id: str) -> None:
+        self.check_hybrid_operation(session, operation, run_id)
+        if operation.kind == "pause_copilot" and session.control_owner != "agent":
+            self._advance_epoch(session)
+        session.control_owner = "handoff"
+
+    def finish_hybrid_takeover(self, session: Session, operation: Operation, run_id: str) -> None:
+        self.check_hybrid_operation(session, operation, run_id)
+        session.control_owner = "agent"
+        session.status = "ready"
+
+    def prepare_hybrid_resume(self, session: Session, operation: Operation, run_id: str) -> None:
+        self.check_hybrid_operation(session, operation, run_id)
+        self._advance_epoch(session)
+
+    def finish_hybrid_resume(self, session: Session, operation: Operation, run_id: str) -> bool:
+        # The parent can finish and invalidate the lane before the native acknowledgment.
+        if not self.hybrid_run_active(session, run_id):
+            return False
+        self.check_hybrid_operation(session, operation, run_id)
+        session.control_owner = "copilot"
+        session.active_operation_id = run_id
+        session.status = "executing"
+        return True
 
     def find_duplicate(self, session: Session, kind: str, args: dict) -> dict | None:
         request_id = args["request_id"]
@@ -173,10 +236,9 @@ class SessionCoordinator:
             return duplicate
         self.require_epoch(session, args["epoch"])
         self.require_idle(session)
-        hybrid = self.hybrid_runs.get(session.session_id)
-        if hybrid and hybrid.active and kind not in TACTICAL | PAUSE_CONTROL | {"set_battle_speed"}:
-            raise TacticsError(
-                "CHECKPOINT_ACTIVE", "Stop the hybrid run before starting or binding another task"
+        if kind not in TACTICAL | PAUSE_CONTROL | {"set_battle_speed"}:
+            self.require_no_hybrid_run(
+                session, "Stop the hybrid run before starting or binding another task"
             )
         return None
 
@@ -225,14 +287,16 @@ class SessionCoordinator:
         if self._control_pending(session):
             raise asyncio.CancelledError
 
-    def invalidate(self, session: Session) -> None:
-        hybrid = self.hybrid_runs.get(session.session_id)
-        if hybrid:
-            hybrid.active = False
-            hybrid.state = {**hybrid.state, "state": "invalidated"}
+    def _advance_epoch(self, session: Session) -> None:
         session.epoch += 1
-        session.stage = None
         session.latest_snapshot_id = None
+
+    def invalidate(self, session: Session) -> None:
+        lane = self._hybrid_lanes.pop(session.session_id, None)
+        if lane:
+            lane.invalidate()
+        self._advance_epoch(session)
+        session.stage = None
         session.intent_log.clear()
         session.control_owner = "none"
         session.status = "needs_reobserve" if session.connected else "faulted"
@@ -276,10 +340,9 @@ class SessionCoordinator:
             self.check_stop_requested(session)
             result = await asyncio.wait_for(work(operation), operation.timeout_ms / 1000)
             operation.result = result
-            hybrid = self.hybrid_runs.get(session.session_id)
-            if result.get("hybrid") and hybrid:
-                if hybrid.active or operation.operation_id == hybrid.run_id:
-                    hybrid.state = result["hybrid"]
+            lane = self._hybrid_lanes.get(session.session_id)
+            if lane and operation.kind in TACTICAL | {"set_battle_speed"} and result.get("hybrid"):
+                lane.record_state(result["hybrid"])
             operation.native_task_outcome = result.get("native_task_outcome", "unknown")
             operation.input_execution = result.get("input_execution", "unknown")
             operation.game_effect = (
@@ -347,15 +410,6 @@ class SessionCoordinator:
             operation.finished_at = utc_now()
             if session.active_operation_id == operation.operation_id:
                 session.active_operation_id = None
-            hybrid = self.hybrid_runs.get(session.session_id)
-            if (
-                hybrid
-                and hybrid.active
-                and not hybrid.paused
-                and session.control_owner == "copilot"
-                and session.active_operation_id is None
-            ):
-                session.active_operation_id = hybrid.run_id
             if session.status == "executing" and session.active_operation_id is None:
                 session.status = "ready" if session.stage else "connected"
 
@@ -406,10 +460,10 @@ class SessionCoordinator:
         return task
 
     async def _stop_session(self, session: Session) -> None:
-        hybrid = self.hybrid_runs.get(session.session_id)
+        lane = self._hybrid_lanes.get(session.session_id)
         active_id = session.active_operation_id
-        if hybrid and hybrid.active and hybrid.run_id != active_id:
-            self._cancel_task(hybrid.run_id)
+        if lane and lane.run_id != active_id:
+            self._cancel_task(lane.run_id)
         active = self._cancel_task(active_id)
         if active is not None:
             target = session.operations[active_id]
@@ -429,8 +483,8 @@ class SessionCoordinator:
                 self._reader.cancel()
                 await asyncio.gather(self._reader, return_exceptions=True)
             await self._quiesce(session)
-        if hybrid:
-            parent = self.tasks.get(hybrid.run_id)
+        if lane:
+            parent = self.tasks.get(lane.run_id)
             if parent:
                 await asyncio.gather(parent, return_exceptions=True)
 
@@ -477,7 +531,6 @@ class SessionCoordinator:
                 self.sessions.pop(sid)
                 self.backends.pop(sid)
                 expired.append(sid)
-                self.hybrid_runs.pop(sid, None)
                 for opid in session.operations:
                     self.tasks.pop(opid, None)
                 if sid == self.current_session_id:

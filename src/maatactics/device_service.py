@@ -47,11 +47,7 @@ class DeviceUseCases:
             if not startup or session.device_profile != profile_name:
                 raise TacticsError("BUSY", "Disconnect the current session first")
             coordinator.require_idle(session)
-            hybrid = coordinator.hybrid_runs.get(session.session_id)
-            if hybrid and hybrid.active:
-                raise TacticsError(
-                    "CHECKPOINT_ACTIVE", "Stop the hybrid run before waking the game"
-                )
+            coordinator.require_no_hybrid_run(session, "Stop the hybrid run before waking the game")
             if not session.runtime_fingerprint.get("game_startup", False):
                 raise TacticsError(
                     "CAPABILITY_UNSUPPORTED", "Configure game startup for this runtime"
