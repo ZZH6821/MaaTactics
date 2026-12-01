@@ -1,6 +1,6 @@
 # 实施状态
 
-验收记录截至 2026-11-23。完整设计见 [实施计划](implementation-plan.md)，后续工作见 [开发路线图](../roadmap.md)，混合控制接口见 [P5 接口](../p5-interface.md)。
+验收记录截至 2026-11-23。完整设计见 [实施计划](implementation-plan.md)，后续工作见 [开发路线图](../roadmap.md)，混合控制接口见 [P5 接口](../hybrid-control-interface.md)。
 
 | 阶段 | 状态 | 证据 |
 |---|---|---|

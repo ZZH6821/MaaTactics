@@ -1,6 +1,6 @@
 # 战场观察与控制接口
 
-MCP `tools/list` 发布由 `input_schemas()` 展开的完整输入契约。战术动作、状态读取和战斗控制经应用用例分派，设备输入由同一会话的 Worker 串行执行。[工具 Schema](../src/maatactics/tool-input-schemas.json) · [现行架构](architecture.md)
+MCP `tools/list` 发布完整输入契约。`BattleUseCases` 处理关卡绑定、截图、状态读取和战斗控制，通过 `SessionCoordinator` 调度设备输入。单步战术动作由 MaaCore 后端编码后交给当前会话的 Worker。[工具 Schema](../src/maatactics/tool-input-schemas.json) · [战斗用例](../src/maatactics/battle_service.py) · [现行架构](architecture.md)
 
 ## 运行时与会话
 
@@ -116,4 +116,4 @@ Ready 自动操作固定关闭；少量样本命中不能证明跨皮肤、地�
 过期 Resource 返回 JSON-RPC -32002，data.code=RESOURCE_EXPIRED，客户端应保留动作终态。
 关闭会话元数据保留 5 分钟。`disconnect_device` 只接受 session_id，异步停止并销毁 Worker。
 
-支持 `hybrid_control_v1` 的运行时可暂停、修订并恢复混合作业。`precise_frame_step` 当前为 `false`。[混合控制接口](p5-interface.md)
+支持 `hybrid_control_v1` 的运行时可暂停、修订并恢复混合作业。`precise_frame_step` 当前为 `false`。[Copilot 混合控制接口](hybrid-control-interface.md)

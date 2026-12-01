@@ -39,7 +39,7 @@ PRTS Wiki 对站点原创内容默认采用 CC BY-NC-SA 4.0，并单列游戏原
 | 改动假设 | 引用的原始资料和版本、改哪一步、预期看到的效果。 |
 | 验证结果 | 基准和候选各跑几次、用的编队和开局条件、动作效果、游戏结算和失败原因。附仓库验收记录或本地证据摘要。 |
 
-先通过 `load_copilot` 检查作业，并在同一关卡、编队和运行时条件下比较基准与候选。混合运行中可用 `revise_copilot` 修订尚未执行的动作。若只有解析或动作证据，就按该范围记录结果。遇到游戏更新、资源摘要变化或机制冲突时，保留原条目的适用版本，复核影响作业的字段并补记新结论。[Copilot 接口](copilot-interface.md)、[混合控制接口](p5-interface.md)
+先通过 `load_copilot` 检查作业，并在同一关卡、编队和运行时条件下比较基准与候选。混合运行中可用 `revise_copilot` 修订尚未执行的动作。若只有解析或动作证据，就按该范围记录结果。遇到游戏更新、资源摘要变化或机制冲突时，保留原条目的适用版本，复核影响作业的字段并补记新结论。[Copilot 接口](copilot-interface.md)、[混合控制接口](hybrid-control-interface.md)
 
 [official]: https://ak.hypergryph.com/news
 [maa-protocol]: https://docs.maa.plus/zh-cn/protocol/copilot-schema.html

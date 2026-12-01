@@ -121,4 +121,4 @@ TaskChainError 与普通子任务错误分开处理，因为上游某些准备�
 5. `start_copilot(copilot_id, expected_snapshot_id, formation=false)` → 用 operation_id 查询进度。
 6. 运行返回后重新观察；在新 epoch 下调用 `pause_battle`，核对暂停，再 `disconnect_device`。
 
-需要可恢复暂停、修订或接管时，使用支持 `hybrid_control_v1` 的运行时和 `start_copilot(hybrid=true)`。[混合控制接口](p5-interface.md) · [早期传统 Copilot 实机记录](archive/validation/p3-copilot-scenario.json)
+需要可恢复暂停、修订或接管时，使用支持 `hybrid_control_v1` 的运行时和 `start_copilot(hybrid=true)`。[混合控制接口](hybrid-control-interface.md) · [早期传统 Copilot 实机记录](archive/validation/p3-copilot-scenario.json)

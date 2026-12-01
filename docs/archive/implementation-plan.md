@@ -886,7 +886,7 @@ connect_device(profile)
 
 初版 checkpoint 只在存活 Worker 内有效。进程崩溃、关卡变化或无法对齐状态时拒绝恢复，不做“从某动作编号继续”的猜测式恢复。
 
-实际接口以 `revise_copilot` 承接候选 `patch_copilot` 的修订功能。见 [P5 接口](../p5-interface.md) 与 [P5 验收](p5-acceptance.md)。
+实际接口以 `revise_copilot` 承接候选 `patch_copilot` 的修订功能。见 [P5 接口](../hybrid-control-interface.md) 与 [P5 验收](p5-acceptance.md)。
 
 ### P6：资源精简与选择性提取——远期
 

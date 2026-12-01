@@ -110,7 +110,7 @@ emulator_args = ['control', '-v', '0', 'launch']
 
 头像、技能就绪和暂停识别受画面条件影响。暂停状态未知时，服务会拒绝切换。自动释放 Ready 技能和精确过帧的验证进度见 [开发路线图](roadmap.md)。
 
-通过 `load_copilot` 校验作业后，手动进入匹配的演习编队，用 `start_copilot` 执行，用 `get_copilot_progress` 查询进度。混合模式使用 `start_copilot(hybrid=true)`，通过 `pause_copilot`、`revise_copilot` 和 `resume_copilot` 接管、修订和交还作业。详细契约见 [Copilot 接口](copilot-interface.md)、[战场观察和控制接口](p4-interface.md) 和 [混合控制接口](p5-interface.md)。
+通过 `load_copilot` 校验作业后，手动进入匹配的演习编队，用 `start_copilot` 执行，用 `get_copilot_progress` 查询进度。混合模式使用 `start_copilot(hybrid=true)`，通过 `pause_copilot`、`revise_copilot` 和 `resume_copilot` 接管、修订和交还作业。详细契约见 [Copilot 接口](copilot-interface.md)、[战场观察与控制接口](battle-interface.md)和 [Copilot 混合控制接口](hybrid-control-interface.md)。
 
 ### 设备输入安全
 

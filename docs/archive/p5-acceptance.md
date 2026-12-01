@@ -20,6 +20,6 @@
 - [实机验收原生事件与截图摘要](validation/p5-device-scenario.json)
 - [原生无设备演练](validation/p5-native-contract.json)
 - [补丁复现记录](validation/p5-patch-check.json)
-- [混合控制接口](../p5-interface.md)
+- [混合控制接口](../hybrid-control-interface.md)
 
 原图和设备日志保存在 `artifacts/p5-device-verified` 与 `artifacts/p5-device-final`。手工复验通过 `tools/verify_hybrid_device.py`，执行前进入本机关卡的演习编队，并传 `--confirmed-exercise-formation`。普通 CI 不启动设备。
