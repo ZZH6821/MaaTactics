@@ -215,6 +215,6 @@
 [interval]: https://prts.wiki/w/特殊机制#实际攻击间隔
 [left]: https://prts.wiki/w/特殊机制#来自左侧
 [conveyor]: https://prts.wiki/w/特殊机制#传送带速度
-[data-interval]: https://prts.wiki/w/游戏数据基础#攻速公式
+[data-interval]: https://prts.wiki/w/游戏数据基础#攻击间隔公式
 [combat-facing]: https://prts.wiki/w/作战机制#敌人朝向与相对方位
 [combat-frames]: https://prts.wiki/w/作战机制#原因2：丢帧
