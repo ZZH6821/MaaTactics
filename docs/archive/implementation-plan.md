@@ -886,7 +886,7 @@ connect_device(profile)
 
 初版 checkpoint 只在存活 Worker 内有效。进程崩溃、关卡变化或无法对齐状态时拒绝恢复，不做“从某动作编号继续”的猜测式恢复。
 
-实际接口以 `revise_copilot` 承接候选 `patch_copilot` 的修订功能。见 [P5 接口](p5-interface.md) 与 [P5 验收](p5-acceptance.md)。
+实际接口以 `revise_copilot` 承接候选 `patch_copilot` 的修订功能。见 [P5 接口](../p5-interface.md) 与 [P5 验收](p5-acceptance.md)。
 
 ### P6：资源精简与选择性提取——远期
 
@@ -976,7 +976,7 @@ tests/test_single_step_contract.py
 - 正式仓库：https://github.com/ZZH6821/MaaTactics
 - 本地目录：工作区下的 `MaaTactics/`。
 - 远程名称：`origin`；初始分支：`main`。
-- 用户已授权保存计划并开始实施；阶段结果另记于 `docs/implementation-status.md`。
+- 用户已授权保存计划并开始实施。阶段结果另见[实施状态](implementation-status.md)。
 - 上文调查现状是制定计划时的快照。未完成原生和真实设备验收的阶段不能标记完成。
 
 ### 用户修订：MCP 暂停/继续与 MuMu 键位
@@ -989,4 +989,4 @@ tests/test_single_step_contract.py
 - 普通战术动作先由 MCP 继续游戏，再部署、开技能或撤退；未知界面拒绝暂停切换。
 - 保留原有“停止输入不等于暂停游戏”的区分；关闭会话不自动改变用户的暂停状态。
 - 键位配置先只读调研，不自动导入，不分发未确认许可的宏，不把定时等待当作真实帧数。
-- 扩展接口契约以 `src/maatactics/tool-input-schemas.json` 为准，研究结果见 `docs/mumu-keymap-research.md`。
+- 扩展接口契约以 `src/maatactics/tool-input-schemas.json` 为准，研究结果见[MuMu 键位调研](mumu-keymap-research.md)。

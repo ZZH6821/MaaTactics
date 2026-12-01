@@ -52,12 +52,8 @@ MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战�
 
 截图与触控之间仍可能切屏。编队画面可能不显示关卡编号，名单扫描也无法独立认证当前账号。操作前需核对实际关卡和账号。 [设备输入安全](usage.md#设备输入安全)
 
-## 设计与验收记录
+## 开发记录与发布验收
 
-设计决策和阶段目标见 [初期实施计划](implementation-plan.md)，历史交付汇总见 [实施状态](implementation-status.md)。各阶段模块拆分及其依赖见 [功能模块化重构计划](modularization-plan.md)。
-
-- [P0 原生契约](validation/p0-maacore-contract.json) · [P1 Mock MCP 阶段记录](implementation-status.md) · [P1 对应的现行协议回归](../tests/test_mcp_protocol.py)
-- [P2 首次实机闭环](validation/p2-first-device-scenario.json) · [P3 传统 Copilot 实机](validation/p3-copilot-scenario.json)
-- [P4 持久上下文与观察](p4-acceptance.md) · [P5 混合控制](p5-acceptance.md) · [P6 精简运行时](p6-acceptance.md)
+初期设计决策、实施状态和 P0–P6 验收证据收录于[早期开发档案](archive/README.md)。后续功能模块拆分及其验收条件见[功能模块化重构记录](modularization-plan.md)，现行协议由 [stdio MCP 回归](../tests/test_mcp_protocol.py)覆盖。
 
 发布前仍需完成至少十轮独立实机场景和异常场景验证。当前门槛及后续证据要求见 [路线图发布前验收](roadmap.md#发布前验收)。

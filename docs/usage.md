@@ -37,7 +37,7 @@ Copy-Item configs/example.toml configs/mumu.local.toml
 | 运行时 | 用途 | 配置 |
 | --- | --- | --- |
 | 完整 MAA | 连接、截图、游戏唤醒、账号干员识别和离线作业校验。 | `runtime_root` 指向包含 `MaaCore.dll` 和 `resource/` 的 MAA 安装目录。`expected_sha256` 取下方探针报告。 |
-| P6 `battle-v1` | 战斗控制、结构化观察、演习 Copilot 和混合接管。战斗输入要求 `runtime_fingerprint.input_guard_version=1`。 | 构建 `v6.22.0-maatactics-p6.1` 或支持同一安全接口的战斗 DLL，并配置 DLL 和资源清单的 SHA-256。 |
+| `battle-v1` 精简运行时 | 战斗控制、结构化观察、演习 Copilot 和混合接管。战斗输入要求 `runtime_fingerprint.input_guard_version=1`。 | 构建 `v6.22.0-maatactics-p6.1` 或支持同一安全接口的战斗 DLL，并配置 DLL 和资源清单的 SHA-256。 |
 
 ### 使用完整 MAA
 
@@ -47,7 +47,7 @@ Copy-Item configs/example.toml configs/mumu.local.toml
 uv run --locked maatactics-probe --runtime-root 'C:\path\to\MAA' --output-dir artifacts/probe
 ```
 
-### 构建 P6 `battle-v1`
+### 构建 `battle-v1`
 
 Windows x64 实测工具链为 Visual Studio 2026 C++ 和 CMake 4.4.5。构建脚本会从固定 MaaCore 提交导出源码，应用战斗和输入安全补丁并校验 MaaUtils 和 MaaDeps。下列命令在源码目录执行，构建和缓存都位于 Git 忽略的 `build/`。
 
@@ -64,9 +64,11 @@ uv run --locked python tools/prepare_battle_resources.py `
 
 在本机配置中设置以下字段。构建和资源准备的输出目录须是新目录。
 
-- `runtime_root` 指向 `build/battle-core/stage` 的绝对路径。
+- `runtime_root` 指向 `build/battle-core/stage` 的绝对路径。运行其中的 Release DLL 需要对应的 Microsoft Visual C++ x64 运行库。
 - `expected_sha256` 取 `build/battle-core/native-build.json` 的 `library.sha256`。
-- `resource_root` 和 `expected_resource_sha256` 取资源准备工具的输出。精简配方锁定已验收的 MAA 国服资源，若输入摘要发生变化，先使用完整 MAA 方案验证设备连接。资源兼容与迁移见 [P6 构建和验收](p6-acceptance.md)。
+- `resource_root` 和 `expected_resource_sha256` 取资源准备工具的输出。[资源配方](../native/maacore/battle-resources.lock.json)锁定已验收的 MAA 国服资源。若输入摘要发生变化，先使用完整 MAA 方案验证设备连接。
+
+完整 MAA 使用完整资源，精简运行时使用 `battle-v1` 资源。混用时返回 `RESOURCE_UNVERIFIED`。精简模式检查资源清单及各文件的大小和 SHA-256。更新时生成新目录，配置对应的 DLL 和资源清单摘要，关闭旧会话后重连。保留旧目录和对应配置可用于回滚。
 
 ### 验证连接并接入 MCP 客户端
 
@@ -127,7 +129,7 @@ emulator_args = ['control', '-v', '0', 'launch']
 
 1. 通过 `connect_device` 连接。回到游戏首页后，用 `get_screenshot` 获取最新截图。MaaCore 会识别首页、进入未筛选的干员列表，并在每次翻页前重新匹配列表标志。
 2. 用同一会话的 `session_id`、`epoch`、新的 `request_id` 和 5 秒内的 `expected_snapshot_id` 调用 `scan_operator_roster`。用 `get_operation` 等待完成。扫描会翻页并独占设备输入，默认超时 5 分钟。可用 `cancel_operation` 取消。
-3. 用 `get_operator_roster(account_key="main")` 离线读取。UTF-8 JSON 保存在 `data_root/rosters/account-main.json`，包含账号别名、扫描时间、来源、MaaCore 版本以及 `operators`。每个条目包含 `id`、`name`、`rarity`（星级）、`elite`（精英阶段）、`level`（等级）和 `potential`（潜能）。P6 配置可通过同一 `data_root` 读取快照。
+3. 用 `get_operator_roster(account_key="main")` 离线读取。UTF-8 JSON 保存在 `data_root/rosters/account-main.json`，包含账号别名、扫描时间、来源、MaaCore 版本以及 `operators`。每个条目包含 `id`、`name`、`rarity`（星级）、`elite`（精英阶段）、`level`（等级）和 `potential`（潜能）。使用 `battle-v1` 的服务可通过同一 `data_root` 读取快照。
 
 每次成功扫描更新该账号最近一份快照。识别或保存失败、取消、超时时保留上一份。如果扫描结果缺少已保存的干员，操作返回 `ROSTER_INCOMPLETE` 并保留旧快照，请回到首页重扫。扫描结束后使用新的 `epoch` 重新观察，战术操作需要重新绑定关卡。字段取自 MaaCore 的截图识别，可能有漏项或误识别，等级 OCR 失败时上游可能回填 1。
 
@@ -138,4 +140,14 @@ uv run --locked ruff check src tests tools
 uv run --locked pytest -m 'not native and not device'
 ```
 
-原生回归须显式配置本机运行时。实机验收脚本要求事先确认普通 1-7 的演习编队，操作步骤见 [P5 实机验收](p5-acceptance.md)。
+原生回归须显式配置本机运行时。
+
+### 混合控制实机复验
+
+使用支持混合控制的 `battle-v1` 设备配置，在 MuMu 中手动进入国服普通 1-7，确认当前账号、关卡和演习编队。随后显式启用实机脚本，按本机配置替换路径和设备名。
+
+```powershell
+uv run --locked python tools/verify_hybrid_device.py `
+  --config configs/mumu.local.toml --profile mumu `
+  --output artifacts/hybrid-device --confirmed-exercise-formation
+```

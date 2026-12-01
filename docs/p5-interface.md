@@ -1,4 +1,4 @@
-# P5 混合控制接口
+# 混合控制接口
 
 `start_copilot(hybrid=true)` 运行原格式单关作业，并启用安全点接管。运行时须提供 `hybrid_control_v1`，可通过 `get_session_status.capabilities.hybrid_control` 检查。默认的 `hybrid=false` 继续使用传统 Copilot。编队、战前界面、药剂和单次运行的约束见 [Copilot 接口](copilot-interface.md)。当前实机覆盖普通 1-7 演习。
 
@@ -14,7 +14,7 @@ stateDiagram-v2
     Agent --> 终态: 失效或取消
 ```
 
-三个新工具均返回异步 Operation，通过 `get_operation` 查询终态。公共输入为 `session_id`、`epoch`、`run_id` 和 `request_id`。`run_id` 来自 `start_copilot.operation_id`。输入的完整 JSON Schema 由 `tools/list` 提供，源文件在 `src/maatactics/tool-input-schemas.json`。
+下列工具均返回异步 Operation，通过 `get_operation` 查询终态。公共输入为 `session_id`、`epoch`、`run_id` 和 `request_id`。`run_id` 来自 `start_copilot.operation_id`。MCP `tools/list` 提供完整的输入 JSON Schema。[工具 Schema](../src/maatactics/tool-input-schemas.json)
 
 | 工具 | 额外输入 | 成功结果 |
 |---|---|---|
@@ -24,7 +24,7 @@ stateDiagram-v2
 
 暂停请求在下一处安全点生效。原生线程检查动作边界以及费用、击杀、冷却、计时和可部署条件的轮询位置。动作前后延迟、选择界面、正在执行的触控及技能动作属于不可中断的接管区间，可由取消终止整段运行。安全点停止作业轮询及技能策略，服务确认游戏已暂停后开放 Agent 输入。运行状态和游戏暂停状态分别返回。
 
-Agent 使用 P4 的战术工具和截图，按需调用 `resume_battle` 打开运行窗口。暂停期间作业线程只处理原生请求，Agent 战术经同一 `TacticalBattleTask` 执行，更新原部署位置和技能记录。游戏确认或动作失败后可通过前后截图检查影响。作业的 `skill_usage` 继续由原生策略解释，Agent 侧的实验 Ready 字段仍无自动执行入口。
+Agent 使用战术工具和截图，按需调用 `resume_battle` 打开运行窗口。暂停期间作业线程只处理原生请求，Agent 战术经同一 `TacticalBattleTask` 执行，更新原部署位置和技能记录。游戏确认或动作失败后可通过前后截图检查影响。作业的 `skill_usage` 继续由原生策略解释，Agent 侧的实验 Ready 字段仍无自动执行入口。[战场观察与控制接口](p4-interface.md)
 
 每次交权都使用新的 epoch。调用方从结果中的 `epoch` 更新会话引用。暂停中通过 `get_copilot_progress` 获取当前 checkpoint，Agent 动作成功后其中 `action_sequence` 会更新。下例以 `revise_copilot` 跳过原动作 3 并替换动作 4。
 
