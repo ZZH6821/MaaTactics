@@ -34,6 +34,10 @@ PRTS Wiki 对站点原创内容默认采用 CC BY-NC-SA 4.0，并单列游戏原
 - **游戏状态。** PRTS Wiki 普通难度页修订 445782 记录 41 个待处理目标，P5 演习的 checkpoint 也报告 `total_kills=41`。可把它用作本场景的复核项。实时触发仍使用当前运行中已确认的费用、击杀、技能和画面状态。[PRTS 1-7][prts-17]、[P5 实机记录](../docs/validation/p5-device-scenario.json)
 - **作业证据。** P5 样例在费用等待处交权，实机观察确认了部署、技能、撤退以及修订后以 2 倍速继续。P3 样例的 `native_task_outcome` 为 `completed`，而视觉复核记录的 `battle_cleared` 为 `false`。动作验证可引用这些记录，通关改进需记录游戏结算证据。[P5 作业样例](../examples/copilot/1-7-hybrid-smoke.json)、[P5 验收](../docs/p5-acceptance.md)、[P3 实机记录](../docs/validation/p3-copilot-scenario.json)
 
+## 待人工核查
+
+B 站视频和图文对应的候选规则、适用条件与演习核查步骤见[明日方舟通用作战机制知识库草稿](arknights-bilibili-mechanics-draft.md)。
+
 ## 作业试验记录
 
 首批记录可以直接沿用 Markdown。每条记录保留这些内容，后续 Agent 能按关卡和失败现象检索并复跑。
