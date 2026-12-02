@@ -2,22 +2,57 @@ name: Battle runtime and source distribution
 on:
   push:
     branches: [main]
+    paths: &release_paths
+      - '**'
+      - '!AGENTS.md'
+      - '!.github/workflows/ci.yml'
+      - '!knowledge/**'
+      # Hatch includes docs/, with only this validation report in the sdist.
+      - '!docs/validation/**'
+      - 'docs/validation/p6-checks.json'
   pull_request:
-    paths:
-      - 'native/maacore/**'
-      - 'src/maatactics/backends/maacore/**'
-      - 'tools/*maacore*.py'
-      - 'tools/*battle*.py'
-      - 'tools/audit_release.py'
-      - 'pyproject.toml'
-      - '.github/workflows/native-release.yml'
+    paths: *release_paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.native.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: native
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE: ${{ github.event.before }}
+        run: |
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            # Checkout builds the PR merge commit. Its first parent is the base.
+            BASE=HEAD^1
+          elif ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE" || true
+          fi
+
+          # Only skip when Git confirms that every native input is unchanged.
+          changed=true
+          if git diff --quiet "$BASE" HEAD -- \
+            .github/workflows/native-release.yml .gitattributes native/maacore/ \
+            src/ tools/build_battle_core.py tools/prepare_maacore.py \
+            pyproject.toml uv.lock upstream.lock.json; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
   native:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 35
     steps:
@@ -37,8 +72,7 @@ jobs:
         with:
           path: build/native-downloads
           key: maadeps-x64-windows-${{ hashFiles('native/maacore/toolchain.lock.json', 'tools/prepare_maacore.py') }}
-      - run: uv sync --locked
-      - run: uv run --locked python tools/build_battle_core.py --reference build/maa-reference --work-dir build/native --cache-dir build/native-downloads
+      - run: uv run --locked --no-dev python tools/build_battle_core.py --reference build/maa-reference --work-dir build/native --cache-dir build/native-downloads
       - uses: actions/upload-artifact@v4
         with:
           name: native-abi-x64-windows
