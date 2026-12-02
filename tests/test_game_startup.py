@@ -17,6 +17,9 @@ async def test_start_game_opens_then_reuses_session_and_invalidates_stage():
     try:
         receipt = await service.call("start_game", args)
         assert (await service.call("start_game", args))["operation_id"] == receipt["operation_id"]
+        with pytest.raises(TacticsError) as conflict:
+            await service.call("start_game", {**args, "timeout_ms": 5000})
+        assert conflict.value.code == "REQUEST_CONFLICT"
         with pytest.raises(TacticsError, match="operation is already in flight"):
             await service.call("start_game", {**args, "request_id": "concurrent"})
         sid = receipt["session_id"]
@@ -61,7 +64,102 @@ async def test_cancelling_cold_start_closes_incomplete_session(monkeypatch):
         await service.tasks[cancelled["operation_id"]]
         terminal = await service.call("get_operation", ref)
         assert terminal["lifecycle"] == "cancelled"
+        assert terminal["error"]["code"] == "CANCELLED"
+        status = await service.call("get_session_status", {"session_id": ref["session_id"]})
+        assert status["status"] == "faulted" and status["active_operation_id"] is None
         assert backend.closed and not backend.connected
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize(
+    ("timed_out", "lifecycle", "code"),
+    [(False, "failed", "GAME_HOME_UNVERIFIED"), (True, "timed_out", "TIMEOUT")],
+)
+async def test_cold_start_keeps_lane_until_failed_worker_is_closed(
+    monkeypatch, timed_out, lifecycle, code
+):
+    backend = MockBackend(delay=0)
+    closing = asyncio.Event()
+    release_close = asyncio.Event()
+    close = backend.close
+
+    async def wake():
+        if timed_out:
+            await asyncio.Future()
+        raise TacticsError("GAME_HOME_UNVERIFIED", "Game home was not recognized")
+
+    async def close_backend():
+        closing.set()
+        await release_close.wait()
+        await close()
+
+    monkeypatch.setattr(backend, "start_game", wake)
+    monkeypatch.setattr(backend, "close", close_backend)
+    service = TacticsService(lambda: backend, {"mock": {}}, limits_enabled=False)
+    args = {"device_profile": "mock", "request_id": "wake", "timeout_ms": 50}
+    try:
+        receipt = await service.call("start_game", args)
+        ref = {"session_id": receipt["session_id"]}
+        operation = {**ref, "operation_id": receipt["operation_id"]}
+        await asyncio.wait_for(closing.wait(), 2)
+        status = await service.call("get_session_status", ref)
+        assert status["active_operation_id"] == receipt["operation_id"]
+        assert (await service.call("get_operation", operation))["lifecycle"] == "running"
+        with pytest.raises(TacticsError) as busy:
+            await service.call("start_game", {**args, "request_id": "another"})
+        assert busy.value.code == "BUSY"
+
+        stop = await service.call("stop_operations", ref)
+        await asyncio.sleep(0)
+        assert not service.tasks[stop["operation_id"]].done()
+        release_close.set()
+        await asyncio.wait_for(service.tasks[stop["operation_id"]], 2)
+
+        terminal = await service.call("get_operation", operation)
+        assert terminal["lifecycle"] == lifecycle and terminal["error"]["code"] == code
+        assert await service.call("start_game", args) == terminal
+        status = await service.call("get_session_status", ref)
+        assert status["status"] == "faulted" and status["active_operation_id"] is None
+        assert not status["connected"] and backend.closed
+    finally:
+        release_close.set()
+        await service.close()
+
+
+async def test_failed_wake_on_reused_session_releases_lane_and_invalidates_stage(monkeypatch):
+    backend = MockBackend(delay=0)
+    service = TacticsService(lambda: backend, {"mock": {}}, limits_enabled=False)
+
+    async def wake():
+        raise TacticsError("STARTUP_PRECONDITION", "The running game is outside its home screen")
+
+    monkeypatch.setattr(backend, "start_game", wake)
+    try:
+        connected = await service.call(
+            "connect_device", {"device_profile": "mock", "request_id": "connect"}
+        )
+        await service.tasks[connected["operation_id"]]
+        ref = {"session_id": connected["session_id"]}
+        stage = await service.call(
+            "set_stage", {**ref, "epoch": 1, "stage_name": "1-7", "request_id": "stage"}
+        )
+        await service.tasks[stage["operation_id"]]
+        status = await service.call("get_session_status", ref)
+        assert status["stage"]
+
+        receipt = await service.call("start_game", {"device_profile": "mock", "request_id": "wake"})
+        await service.tasks[receipt["operation_id"]]
+        result = await service.call(
+            "get_operation", {**ref, "operation_id": receipt["operation_id"]}
+        )
+        assert result["lifecycle"] == "failed" and result["error"]["code"] == "STARTUP_PRECONDITION"
+        status = await service.call("get_session_status", ref)
+        assert status["status"] == "needs_reobserve" and status["active_operation_id"] is None
+        assert status["epoch"] == 3 and status["stage"] is None
+        assert status["connected"] and backend.stop_count and not backend.closed
+        snapshot = await service.call("get_screenshot", {**ref, "epoch": status["epoch"]})
+        assert snapshot["epoch"] == status["epoch"]
     finally:
         await service.close()
 
@@ -122,7 +220,7 @@ def test_native_startup_checks_home_recognition(monkeypatch, home_visible):
         return {"native_task_id": 1, "native_task_outcome": "completed", "events": events}
 
     monkeypatch.setattr(driver, "_run_task", run_task)
-    params = {"client_type": "Official", "start_game_enabled": True}
+    params = {"client_type": "Official", "require_home": False}
     if home_visible:
         assert driver.start_game(params)["home_verified"]
     else:
@@ -130,4 +228,48 @@ def test_native_startup_checks_home_recognition(monkeypatch, home_visible):
             driver.start_game(params)
         assert failure.value.code == "GAME_HOME_UNVERIFIED"
         assert failure.value.effect_may_have_occurred
-    assert calls == [("StartUp", params), ("Custom", {"task_names": ["Home"]})]
+    assert calls == [
+        ("StartUp", {"client_type": "Official", "start_game_enabled": False}),
+        ("Custom", {"task_names": ["Home"]}),
+    ]
+
+
+def test_running_game_is_never_restarted_or_navigated_from_unknown_screen(monkeypatch):
+    driver = NativeDriver.__new__(NativeDriver)
+    driver.api = SimpleNamespace(resource_profile="full")
+    calls = []
+
+    def run_task(kind, params):
+        calls.append((kind, params))
+        return {"native_task_outcome": "completed", "events": []}
+
+    monkeypatch.setattr(driver, "_run_task", run_task)
+    with pytest.raises(TacticsError) as error:
+        driver.start_game({"client_type": "Official", "require_home": True})
+    assert error.value.code == "STARTUP_PRECONDITION"
+    assert calls == [("Custom", {"task_names": ["Home"]})]
+
+
+@pytest.mark.parametrize("processes", ["", "NAME\ncom.hypergryph.arknights", "NAME\nsystem_server"])
+async def test_startup_launches_only_when_process_is_verified_stopped(monkeypatch, processes):
+    calls = []
+
+    async def adb(executable, *args):
+        calls.append(args)
+        return processes if args[3] == "ps" else "Starting: Intent"
+
+    monkeypatch.setattr(startup, "_adb", adb)
+    profile = {"adb_path": "adb", "address": "fixture"}
+    settings = {"client_type": "Official"}
+    if not processes:
+        with pytest.raises(TacticsError) as error:
+            await startup.open_game_client(profile, settings)
+        assert error.value.code == "STARTUP_PRECONDITION"
+        assert len(calls) == 1
+    elif "arknights" in processes:
+        assert await startup.open_game_client(profile, settings) is True
+        assert len(calls) == 1
+    else:
+        assert await startup.open_game_client(profile, settings) is False
+        assert calls[1][3:5] == ("am", "start")
+        assert calls[1][-2:] == ("-p", "com.hypergryph.arknights")

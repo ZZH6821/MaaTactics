@@ -79,6 +79,13 @@ def lease(ref, run, cp, request_id):
     }
 
 
+async def hybrid_state(service, run):
+    progress = await service.call(
+        "get_copilot_progress", {"session_id": run["session_id"], "run_id": run["operation_id"]}
+    )
+    return progress["result"]["hybrid"]
+
+
 async def test_copilot_agent_tactics_revision_and_resume_share_one_lane(service):
     ref, run, original, cp = await paused(service)
     backend = service.backends[ref["session_id"]]
@@ -97,10 +104,7 @@ async def test_copilot_agent_tactics_revision_and_resume_share_one_lane(service)
         result = await action(service, ref, kind, f"agent-{index}", **params)
         assert result["lifecycle"] == "completed", result
         assert result["game_effect"] == "unknown"
-    state = await service.call(
-        "get_copilot_progress", {"session_id": ref["session_id"], "run_id": run["operation_id"]}
-    )
-    cp = state["result"]["hybrid"]["checkpoint"]
+    cp = (await hybrid_state(service, run))["checkpoint"]
     revision = await done(
         service,
         await service.call(
@@ -140,7 +144,7 @@ async def test_copilot_agent_tactics_revision_and_resume_share_one_lane(service)
     ]
     assert [a["type"] for a in backend.actions].count("Deploy") == 1
     assert not backend.units
-    assert not service.hybrid_runs[ref["session_id"]].active
+    assert (await hybrid_state(service, run))["state"] == "completed"
 
 
 async def test_revisions_reject_past_actions_and_stale_checkpoints_without_stopping(service):
@@ -149,7 +153,7 @@ async def test_revisions_reject_past_actions_and_stale_checkpoints_without_stopp
         await service.call(
             "revise_copilot", {**lease(ref, run, cp, "past"), "edits": [{"op": "skip", "index": 0}]}
         )
-    assert service.hybrid_runs[ref["session_id"]].paused
+    assert (await hybrid_state(service, run))["state"] == "paused"
     with pytest.raises(TacticsError) as caught:
         await service.call(
             "resume_copilot",
@@ -159,7 +163,7 @@ async def test_revisions_reject_past_actions_and_stale_checkpoints_without_stopp
             },
         )
     assert caught.value.code == "CHECKPOINT_MISMATCH"
-    assert service.hybrid_runs[ref["session_id"]].paused
+    assert (await hybrid_state(service, run))["state"] == "paused"
 
 
 async def test_disconnect_cancels_background_copilot_and_invalidates_checkpoint(service):
@@ -170,7 +174,7 @@ async def test_disconnect_cancels_background_copilot_and_invalidates_checkpoint(
     assert closed["lifecycle"] == "completed", closed
     assert closed["result"]["status"] == "closed"
     assert service.tasks[run["operation_id"]].done()
-    assert not service.hybrid_runs[ref["session_id"]].active
+    assert (await hybrid_state(service, run))["state"] == "invalidated"
 
 
 async def test_running_copilot_refuses_agent_input_and_capture(service):
@@ -195,7 +199,7 @@ async def test_resume_validation_failure_stops_and_invalidates_run(service):
     assert result["lifecycle"] == "failed"
     assert result["error"]["code"] == "RESUME_VALIDATION_FAILED"
     await asyncio.wait_for(service.tasks[run["operation_id"]], 1)
-    assert not service.hybrid_runs[ref["session_id"]].active
+    assert (await hybrid_state(service, run))["state"] == "invalidated"
     assert service.sessions[ref["session_id"]].control_owner != "copilot"
 
 
@@ -217,7 +221,7 @@ async def test_resume_rejects_native_revision_drift_even_with_visible_hud(servic
     )
     assert result["error"]["code"] == "RESUME_VALIDATION_FAILED"
     assert backend.pause_clicks == clicks
-    assert not service.hybrid_runs[ref["session_id"]].active
+    assert (await hybrid_state(service, run))["state"] == "invalidated"
 
 
 async def test_invalid_replacement_preserves_checkpoint_and_original_plan(service):
@@ -239,9 +243,16 @@ async def test_invalid_replacement_preserves_checkpoint_and_original_plan(servic
         ),
     )
     assert result["lifecycle"] == "failed"
-    current = service.hybrid_runs[ref["session_id"]]
-    assert current.paused and list(current.revisions) == [1]
-    assert current.checkpoint["plan_revision"] == 1
+    current = await hybrid_state(service, run)
+    assert current["state"] == "paused" and current["checkpoint"]["plan_revision"] == 1
+    revisions = f"maatactics://sessions/{ref['session_id']}/runs/{run['operation_id']}/revisions"
+    assert (
+        json.loads(service.read_resource(f"{revisions}/1.json")[1])["document"]["actions"][3]["doc"]
+        == "replace"
+    )
+    with pytest.raises(TacticsError) as error:
+        service.read_resource(f"{revisions}/2.json")
+    assert error.value.code == "RESOURCE_EXPIRED"
     assert backend.stop_count == 0
 
 
@@ -308,10 +319,10 @@ async def test_resume_reserves_lane_before_game_toggle_or_native_handoff(service
     release = asyncio.Event()
     original = backend.toggle_battle_pause
 
-    async def delayed_toggle():
+    async def delayed_toggle(expected_state):
         entered.set()
         await release.wait()
-        return await original()
+        return await original(expected_state)
 
     backend.toggle_battle_pause = delayed_toggle
     resume = await service.call(
@@ -343,3 +354,63 @@ async def test_resume_reserves_lane_before_game_toggle_or_native_handoff(service
     result = await done(service, resume)
     assert result["lifecycle"] == "completed"
     assert service.sessions[ref["session_id"]].control_owner == "copilot"
+
+
+async def test_resume_rejects_stale_snapshot_before_reserving_or_toggling(service):
+    ref, run, _, checkpoint = await paused(service)
+    stale = await service.call("get_screenshot", ref)
+    await service.call("get_screenshot", ref)
+    backend = service.backends[ref["session_id"]]
+    clicks = backend.pause_clicks
+
+    with pytest.raises(TacticsError) as error:
+        await service.call(
+            "resume_copilot",
+            {
+                **lease(ref, run, checkpoint, "stale-shot"),
+                "expected_snapshot_id": stale["snapshot_id"],
+            },
+        )
+
+    assert error.value.code == "STALE_OBSERVATION"
+    assert backend.pause_clicks == clicks
+    assert (await hybrid_state(service, run))["state"] == "paused"
+    status = await service.call("get_session_status", ref)
+    assert status["control_owner"] == "agent" and status["active_operation_id"] is None
+
+
+async def test_late_resume_acknowledgment_cannot_restore_finished_run(service):
+    ref, run, _, checkpoint = await paused(service)
+    revised = await done(
+        service,
+        await service.call(
+            "revise_copilot",
+            {
+                **lease(ref, run, checkpoint, "skip-tail"),
+                "edits": [{"op": "skip", "index": index} for index in range(1, 5)],
+            },
+        ),
+    )
+    checkpoint = revised["result"]["hybrid"]["checkpoint"]
+    frame = await service.call("get_screenshot", ref)
+    backend = service.backends[ref["session_id"]]
+    original = backend.hybrid_command
+
+    async def late_acknowledgment(command):
+        state = await original(command)
+        if command["kind"] == "resume":
+            assert (await done(service, run))["lifecycle"] == "completed"
+            return {**state, "state": "running"}
+        return state
+
+    backend.hybrid_command = late_acknowledgment
+    args = {**lease(ref, run, checkpoint, "late-ack"), "expected_snapshot_id": frame["snapshot_id"]}
+    receipt = await service.call("resume_copilot", args)
+    resumed = await done(service, receipt)
+
+    assert resumed["lifecycle"] == "completed" and resumed["result"]["resume_accepted"]
+    assert await service.call("resume_copilot", args) == resumed
+    assert (await hybrid_state(service, run))["state"] == "completed"
+    status = await service.call("get_session_status", ref)
+    assert status["control_owner"] == "none" and status["active_operation_id"] is None
+    assert status["status"] == "needs_reobserve"

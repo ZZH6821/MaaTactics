@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import io
 import json
 import queue
 import sys
@@ -7,6 +8,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from maatactics.application import TacticsService
 from maatactics.backends.maacore.abi import library_name
@@ -102,9 +104,10 @@ def test_native_validation_never_connects_or_starts_and_always_destroys(tmp_path
     driver.document_dir = tmp_path
     driver.api = SimpleNamespace(battle_abi_version=0)
     driver._run_task = lambda task, params, on_event: {"task": task, "params": params}
-    dispatched = driver.execute_copilot(DOCUMENT, True, lambda event: None)
+    driver._require_exercise = lambda error_code: None
+    dispatched = driver.execute_copilot(DOCUMENT, False, lambda event: None)
     document = prepare_document(DOCUMENT)
-    assert dispatched["task"] == "Copilot" and dispatched["params"]["formation"] is True
+    assert dispatched["task"] == "Copilot" and dispatched["params"]["formation"] is False
     filename = tmp_path / f"{document.copilot_id}.json"
     assert dispatched["params"]["filename"] == str(filename.resolve())
     assert filename.read_bytes() == document.encoded
@@ -137,7 +140,12 @@ async def test_validation_failure_preserves_live_worker(service):
     assert result["error"]["code"] == "COPILOT_INVALID"
     assert service.sessions[ref["session_id"]].epoch == 1
     assert backend.stop_count == 0
-    assert not service.copilots[ref["session_id"]]
+    copilot_id = prepare_document(DOCUMENT).copilot_id
+    with pytest.raises(TacticsError) as error:
+        service.read_resource(
+            f"maatactics://sessions/{ref['session_id']}/copilots/{copilot_id}.json"
+        )
+    assert error.value.code == "COPILOT_NOT_FOUND"
 
 
 async def prepare_run(service):
@@ -180,12 +188,12 @@ async def test_copilot_owns_input_and_progress_is_announced_not_confirmed(servic
     assert backend.actions == DOCUMENT["actions"]
 
 
-@pytest.mark.parametrize("why", ["OperatorMissing", "FormationRecognitionError"])
-async def test_native_formation_failures_keep_diagnostics_and_never_claim_success(service, why):
+@pytest.mark.parametrize("why", ["BattleStartExercise", "BattleEnded"])
+async def test_native_copilot_failures_keep_diagnostics_and_never_claim_success(service, why):
     ref, backend, args = await prepare_run(service)
 
     async def fail(document, formation, on_event):
-        assert formation is True
+        assert formation is False
         driver = NativeDriver.__new__(NativeDriver)
         driver.cancelled = threading.Event()
         driver.gate = threading.Lock()
@@ -196,7 +204,7 @@ async def test_native_formation_failures_keep_diagnostics_and_never_claim_succes
                 "details": {
                     "taskid": 42,
                     "why": why,
-                    "subtask": "BattleFormationTask",
+                    "subtask": "ProcessTask",
                     "details": {"opers": {"先锋": ["芬"]}},
                 },
             },
@@ -212,7 +220,7 @@ async def test_native_formation_failures_keep_diagnostics_and_never_claim_succes
         return driver._run_task("Copilot", {}, on_event)
 
     backend.execute_copilot = fail
-    receipt = await service.call("start_copilot", {**args, "formation": True})
+    receipt = await service.call("start_copilot", args)
     result = await finished(service, receipt)
     assert result["lifecycle"] == "failed"
     assert result["native_task_outcome"] == "error"
@@ -225,12 +233,59 @@ def test_unknown_actions_and_other_copilot_modes_are_explicitly_rejected():
     for document in (
         {**DOCUMENT, "actions": [{"type": "DeployTypo"}]},
         {**DOCUMENT, "actions": [{"type": "DrawCard"}]},
+        {**DOCUMENT, "actions": [{"type": "点击", "rect": [20, 20, 10, 10]}]},
+        {**DOCUMENT, "actions": [{"type": "swipe"}]},
+        {**DOCUMENT, "actions": [{"type": "SetUnitLocation"}]},
+        {**DOCUMENT, "actions": [{"type": "MoveCamera"}]},
         {**DOCUMENT, "stages": []},
         {**DOCUMENT, "loop_times": 4},
     ):
         with pytest.raises(TacticsError) as error:
             prepare_document(document)
         assert error.value.code == "CAPABILITY_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("kind", ["start_battle", "start_copilot"])
+async def test_blank_screen_cannot_start_a_battle(service, kind):
+    ref, backend, args = await prepare_run(service)
+    blank = io.BytesIO()
+    Image.new("RGB", (1280, 720)).save(blank, "PNG")
+
+    async def capture():
+        return blank.getvalue()
+
+    backend.capture = capture
+    shot = await service.call("get_screenshot", ref)
+    result = await finished(
+        service, await service.call(kind, {**args, "expected_snapshot_id": shot["snapshot_id"]})
+    )
+    assert result["lifecycle"] == "failed"
+    assert result["error"]["code"] == (
+        "BATTLE_START_PRECONDITION" if kind == "start_battle" else "COPILOT_START_PRECONDITION"
+    )
+    assert not result["error"]["effect_may_have_occurred"]
+    assert not backend.in_battle and not backend.actions
+
+
+async def test_copilot_refuses_auto_formation(service):
+    _, backend, args = await prepare_run(service)
+    with pytest.raises(TacticsError) as error:
+        await service.call("start_copilot", {**args, "formation": True})
+    assert error.value.code == "CAPABILITY_UNSUPPORTED"
+    assert not backend.actions
+
+
+async def test_copilot_rejects_tiles_outside_the_bound_stage(service):
+    ref, backend, args = await prepare_run(service)
+    document = {**DOCUMENT, "actions": [{"type": "deploy", "name": "芬", "location": [11, 0]}]}
+    receipt = await service.call(
+        "load_copilot", {**ref, "request_id": "off-map", "document": document}
+    )
+    result = await finished(service, receipt)
+    with pytest.raises(TacticsError) as error:
+        await service.call("start_copilot", {**args, "copilot_id": result["result"]["copilot_id"]})
+    assert error.value.code == "INVALID_LOCATION"
+    assert not backend.actions
 
 
 def test_minimum_runtime_version_is_checked_and_progress_diagnostics_are_bounded():

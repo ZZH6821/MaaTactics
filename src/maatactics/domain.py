@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 
 def utc_now() -> str:
@@ -40,6 +40,39 @@ class TacticsError(Exception):
             "recovery": "Inspect operation and session; reobserve before issuing a new action.",
             **({"details": self.details} if self.details is not None else {}),
         }
+
+
+@dataclass(frozen=True)
+class TacticalAction:
+    kind: Literal["deploy", "retreat", "skill"]
+    name: str | None = None
+    location: tuple[int, int] | None = None
+    direction: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.location is not None and (
+            len(self.location) != 2
+            or any(type(value) is not int or value < 0 for value in self.location)
+        ):
+            raise ValueError("location must contain two non-negative integers")
+        if self.kind == "deploy":
+            if self.name is None or self.location is None or self.direction is None:
+                raise ValueError("Deployment requires a name, location and direction")
+        elif (self.name is None) == (self.location is None):
+            raise ValueError("Specify exactly one of name or location")
+
+    def intent(self) -> dict[str, Any]:
+        """Serialize the action using the existing battle state intent format."""
+        intent: dict[str, Any] = {"type": self.kind.title()}
+        if self.name is not None:
+            intent["name"] = self.name
+        if self.location is not None:
+            intent["location"] = list(self.location)
+        if self.direction is not None:
+            intent["direction"] = self.direction
+        if self.kind == "skill":
+            intent["timeout"] = 0
+        return intent
 
 
 @dataclass
@@ -89,6 +122,16 @@ class Snapshot:
     native_observation_error: dict[str, Any] | None = None
     analysis_completed_at: str | None = None
 
+    @property
+    def vision(self) -> dict[str, Any]:
+        return (self.native_observation or {}).get("vision", {})
+
+    @property
+    def battle_input_state(self) -> str:
+        if self.vision.get("verified_battle_hud") is True:
+            return self.pause_observation["state"]
+        return "unknown"
+
     def public(self) -> dict[str, Any]:
         prefix = f"maatactics://sessions/{self.session_id}/snapshots/{self.snapshot_id}"
         return {
@@ -106,6 +149,8 @@ class Snapshot:
             "metadata_uri": f"{prefix}.json",
             "age_ms": int((time.monotonic() - self.captured_monotonic) * 1000),
             "pause_observation": self.pause_observation,
+            "battle_input_state": self.battle_input_state,
+            "exercise_formation_verified": self.vision.get("exercise_formation") is True,
             "analysis_completed_at": self.analysis_completed_at,
             "native_observation_error": self.native_observation_error,
         }
@@ -132,6 +177,7 @@ class Session:
     roster_account: str | None = None
 
     def public(self) -> dict[str, Any]:
+        guarded_input = self.runtime_fingerprint.get("input_guard_version") == 1
         return {
             "schema_version": "1.0",
             "session_id": self.session_id,
@@ -148,16 +194,17 @@ class Session:
             "runtime_fingerprint": self.runtime_fingerprint,
             "game_phase": "unknown",
             "capabilities": {
-                "coordinate_actions": True,
+                "coordinate_actions": guarded_input,
                 "structured_vision": self.runtime_fingerprint.get("battle_abi_version", 0) == 1,
                 "persistent_battle_context": self.runtime_fingerprint.get("battle_abi_version", 0)
                 == 1,
-                "named_actions": self.runtime_fingerprint.get("battle_abi_version", 0) == 1,
-                "absolute_speed_control": "absolute_speed"
-                in self.runtime_fingerprint.get("battle_features", []),
+                "named_actions": guarded_input
+                and self.runtime_fingerprint.get("battle_abi_version", 0) == 1,
+                "absolute_speed_control": guarded_input
+                and "absolute_speed" in self.runtime_fingerprint.get("battle_features", []),
                 "automatic_game_effect_verification": False,
-                "game_pause": True,
-                "exercise_start": True,
+                "game_pause": guarded_input,
+                "exercise_start": guarded_input,
                 "game_startup": self.runtime_fingerprint.get("game_startup", False),
                 "supported_state_fields": ["paused"]
                 + (
@@ -175,10 +222,10 @@ class Session:
                 ),
                 "automatic_ready_actions": False,
                 "precise_frame_step": False,
-                "copilot": True,
+                "copilot": guarded_input,
                 "operator_roster_scan": self.roster_account is not None
                 and self.runtime_fingerprint.get("operator_roster_scan", False),
-                "hybrid_control": "hybrid_control_v1"
-                in self.runtime_fingerprint.get("battle_features", []),
+                "hybrid_control": guarded_input
+                and "hybrid_control_v1" in self.runtime_fingerprint.get("battle_features", []),
             },
         }

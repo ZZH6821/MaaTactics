@@ -6,8 +6,7 @@
 
 ## 运行时与会话
 
-P4 使用 `native/maacore/manifest.json` 对应的补丁 MaaCore，扩展 ABI v1。
-原版 v6.22.0 继续支持旧入口，但不声称具有持久上下文、按名称技能/撤退或结构化观察。
+持久上下文和结构化观察使用战斗 ABI v1。执行设备输入另需支持输入安全接口的 `battle-v1`，见[运行时配置](usage.md#构建-p6-battle-v1)。
 配置中的 `runtime_root` 指向 DLL 目录，`resource_root` 指向外置 MAA 安装根目录；
 `expected_sha256` 必须匹配实际 DLL。模型、GUI 和游戏资源不随项目分发。
 

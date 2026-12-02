@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from maatactics.domain import TacticsError
+from maatactics.domain import TacticalAction, TacticsError
 
 
 class MockBackend:
@@ -49,6 +49,7 @@ class MockBackend:
             "version": "fixture-1",
             "provenance": "generated_fixture",
             "game_startup": True,
+            "input_guard_version": 1,
             "battle_abi_version": 1 if self.native_extensions else 0,
             "hybrid_abi_version": 1 if self.native_extensions else 0,
             "battle_features": [
@@ -88,6 +89,7 @@ class MockBackend:
         if self.in_battle:
             draw.rectangle((690, 10, 710, 50), fill=(80, 200, 255))
             draw.rectangle((492, 10, 522, 50), fill=(255, 140, 20))
+        draw.point((1, 0), fill=(30, 60, 90) if self.in_battle else (90, 60, 30))
         if self.paused:
             draw.polygon(((1191, 40), (1224, 52), (1197, 68)), fill="white")
         else:
@@ -113,8 +115,14 @@ class MockBackend:
         return {"stage_id": "main_01-07", "code": "1-7", "width": 11, "height": 7}
 
     async def observe(self, png: bytes) -> dict | None:
+        with Image.open(io.BytesIO(png)) as image:
+            marker = image.getpixel((1, 0))
+        guard = {
+            "verified_battle_hud": marker == (30, 60, 90),
+            "exercise_formation": marker == (90, 60, 30),
+        }
         if not self.native_extensions:
-            return None
+            return {"vision": guard}
         return {
             "ok": True,
             "provenance": "generated_fixture",
@@ -132,6 +140,7 @@ class MockBackend:
                 for name, loc in self.units.items()
             ],
             "vision": {
+                **guard,
                 "battle_hud": self.in_battle,
                 "cost": 20 if self.in_battle else None,
                 "kills": 0 if self.in_battle else None,
@@ -144,7 +153,10 @@ class MockBackend:
             },
         }
 
-    async def execute(self, action: dict[str, Any]) -> dict[str, Any]:
+    async def execute(self, action: TacticalAction) -> dict[str, Any]:
+        return await self._execute_action(action.intent())
+
+    async def _execute_action(self, action: dict[str, Any]) -> dict[str, Any]:
         if self.hang:
             await asyncio.Event().wait()
         await asyncio.sleep(self.delay)
@@ -218,8 +230,12 @@ class MockBackend:
         self.speed_clicks += 1
         return {"native_task_outcome": "completed", "input_execution": "unknown"}
 
-    async def toggle_battle_pause(self) -> dict[str, Any]:
+    async def toggle_battle_pause(self, expected_state: str) -> dict[str, Any]:
         await asyncio.sleep(self.delay)
+        if expected_state != ("paused" if self.paused else "running"):
+            raise TacticsError(
+                "BATTLE_STATE_UNKNOWN", "The pause control state changed before input"
+            )
         self.paused = not self.paused
         self.pause_clicks += 1
         return {"input_execution": "confirmed", "controller_acknowledged": True}
@@ -272,7 +288,7 @@ class MockBackend:
                     },
                 }
             )
-            await self.execute(action)
+            await self._execute_action(action)
         return {"native_task_outcome": "completed", "backend": "mock", "formation": formation}
 
     def _hybrid_checkpoint(self):
@@ -373,7 +389,7 @@ class MockBackend:
                     self.hybrid_ticks += 1
                     await asyncio.sleep(0.005)
                     continue
-                await self.execute(action)
+                await self._execute_action(action)
                 on_event(
                     {
                         "message": 20003,

@@ -6,10 +6,17 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from maatactics.domain import TacticsError, new_id
+from maatactics.domain import TacticalAction, TacticsError, new_id
 
 from .copilot_validation import check_runtime, validate_isolated
-from .startup import CN_CLIENTS, startup_settings, startup_worker_profile, wait_for_device
+from .params import encode_tactical_action
+from .startup import (
+    CN_CLIENTS,
+    open_game_client,
+    startup_settings,
+    startup_worker_profile,
+    wait_for_device,
+)
 from .worker import worker_main
 
 
@@ -102,9 +109,31 @@ class MaaCoreBackend:
         self.pending[request_id] = future
         if on_event:
             self.progress_handlers[request_id] = on_event
-        self.connection.send({"id": request_id, "command": command, "arguments": arguments or {}})
+        may_input = command in {
+            "execute",
+            "execute_copilot",
+            "start_battle",
+            "start_game",
+            "scan_operator_roster",
+            "toggle_battle_pause",
+            "toggle_battle_speed",
+            "hybrid_control",
+        }
         try:
+            self.connection.send(
+                {"id": request_id, "command": command, "arguments": arguments or {}}
+            )
             return await future
+        except (EOFError, OSError) as error:
+            raise TacticsError(
+                "DEVICE_DISCONNECTED",
+                "Native worker connection closed",
+                effect_may_have_occurred=may_input,
+            ) from error
+        except TacticsError as error:
+            if may_input and error.code == "DEVICE_DISCONNECTED":
+                error.effect_may_have_occurred = True
+            raise
         finally:
             self.pending.pop(request_id, None)
             self.progress_handlers.pop(request_id, None)
@@ -118,9 +147,10 @@ class MaaCoreBackend:
     async def set_stage(self, name: str) -> dict:
         return await self._rpc("set_stage", {"name": name})
 
-    async def execute(self, action: dict) -> dict:
+    async def execute(self, action: TacticalAction) -> dict:
+        encoded = encode_tactical_action(action)
         if self.hybrid_active:
-            state = await self.hybrid_command({"kind": "action", "action": action})
+            state = await self.hybrid_command({"kind": "action", "action": encoded})
             return {
                 "native_task_outcome": "completed",
                 "native_action_result": state["last_command"]["action_result"],
@@ -128,13 +158,19 @@ class MaaCoreBackend:
                 "game_effect": "unknown",
                 "hybrid": state,
             }
-        return await self._rpc("execute", {"action": action})
+        return await self._rpc("execute", {"action": encoded})
 
-    async def toggle_battle_pause(self) -> dict:
-        return await self._rpc("toggle_battle_pause")
+    async def toggle_battle_pause(self, expected_state: str) -> dict:
+        return await self._rpc("toggle_battle_pause", {"expected_state": expected_state})
 
     async def toggle_battle_speed(self, target: int) -> dict:
         if self.hybrid_active:
+            observed = (await self.observe(await self.capture()) or {}).get("vision", {})
+            current = observed.get("battle_speed")
+            if observed.get("verified_battle_hud") is not True or current not in (1, 2):
+                raise TacticsError("BATTLE_STATE_UNKNOWN", "Battle speed changed or is unreadable")
+            if current == target:
+                return {"input_execution": "not_required", "input_issued": False}
             state = await self.hybrid_command(
                 {"kind": "action", "action": {"type": "SpeedUp"}, "absolute_speed": target}
             )
@@ -164,7 +200,6 @@ class MaaCoreBackend:
         client_type = settings["client_type"]
         params = {
             "client_type": client_type,
-            "start_game_enabled": settings.get("start_game_enabled", True),
         }
         if "account_name" in settings:
             params["account_name"] = settings["account_name"]
@@ -172,12 +207,22 @@ class MaaCoreBackend:
             raise TacticsError(
                 "CAPABILITY_UNSUPPORTED", "Configure a full startup runtime for battle-v1"
             )
+
+        async def activate(worker: MaaCoreBackend) -> dict:
+            already_running = await open_game_client(self.profile, settings)
+            try:
+                return await worker._rpc("start_game", {**params, "require_home": already_running})
+            except TacticsError as error:
+                if not already_running:
+                    error.effect_may_have_occurred = True
+                raise
+
         if "runtime_root" not in settings and client_type in CN_CLIENTS:
-            return await self._rpc("start_game", params)
+            return await activate(self)
         startup = MaaCoreBackend(self.data_root)
         try:
             await startup.connect(startup_worker_profile(self.profile, settings))
-            return await startup._rpc("start_game", params)
+            return await activate(startup)
         finally:
             await startup.close()
 

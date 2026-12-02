@@ -12,9 +12,9 @@ async def wait_operation(service, receipt):
     return service.sessions[receipt["session_id"]].operations[receipt["operation_id"]].public()
 
 
-async def ready(service):
+async def ready(service, *, connection_id="connect"):
     receipt = await service.call(
-        "connect_device", {"device_profile": "mock", "request_id": "connect"}
+        "connect_device", {"device_profile": "mock", "request_id": connection_id}
     )
     await wait_operation(service, receipt)
     sid = receipt["session_id"]
@@ -72,6 +72,11 @@ async def test_request_id_conflict_and_stale_observation(service):
     assert caught.value.code == "REQUEST_CONFLICT"
     with pytest.raises(TacticsError) as caught:
         await service.call("use_skill", {**args, "request_id": "b"})
+    assert caught.value.code == "STALE_OBSERVATION"
+    newest = (await service.call("get_screenshot", ref))["snapshot_id"]
+    service.frames[newest].captured_monotonic -= 6
+    with pytest.raises(TacticsError) as caught:
+        await service.call("use_skill", {**args, "request_id": "c", "expected_snapshot_id": newest})
     assert caught.value.code == "STALE_OBSERVATION"
 
 
@@ -133,6 +138,15 @@ async def test_resources_are_bounded_and_private_to_session(service):
     mime, png = service.read_resource(frame["image_uri"])
     assert mime == "image/png" and png.startswith(b"\x89PNG")
 
+    await wait_operation(service, await service.call("disconnect_device", ref))
+    other = await ready(service, connection_id="connect-other")
+    for uri in (frame["image_uri"], frame["metadata_uri"]):
+        other_uri = uri.replace(ref["session_id"], other["session_id"])
+        with pytest.raises(TacticsError) as caught:
+            service.read_resource(other_uri)
+        assert caught.value.code == "RESOURCE_EXPIRED"
+        service.read_resource(uri)
+
 
 async def test_invalid_epoch_and_grid_are_rejected(service):
     ref = await ready(service)
@@ -190,3 +204,15 @@ async def test_stopping_closed_session_does_not_reopen_it(service):
     again = await service.call("stop_operations", {"session_id": ref["session_id"]})
     assert again["operation_id"] == closed["operation_id"]
     assert service.sessions[ref["session_id"]].status == "closed"
+
+
+async def test_stop_queued_after_disconnect_keeps_session_closed(service):
+    ref = await ready(service)
+    closed = await service.call("disconnect_device", {"session_id": ref["session_id"]})
+    stop = await service.call("stop_operations", {"session_id": ref["session_id"]})
+    closed_result = await wait_operation(service, closed)
+    stop_result = await wait_operation(service, stop)
+    assert stop_result["lifecycle"] == "completed"
+    assert stop_result["result"] == closed_result["result"]
+    status = await service.call("get_session_status", {"session_id": ref["session_id"]})
+    assert status["status"] == "closed" and not status["connected"]

@@ -56,6 +56,58 @@ def progress_worker(connection, _directory):
             return
 
 
+def startup_fault_worker(connection, _directory):
+    initialize = connection.recv()
+    connection.send(
+        {"id": initialize["id"], "result": {"backend": "fault-fixture", "resource_profile": "full"}}
+    )
+    request = connection.recv()
+    if request["command"] == "start_game":
+        os._exit(23)
+
+
+async def test_worker_exit_during_cold_start_leaves_queryable_failure(tmp_path, monkeypatch):
+    from maatactics.backends.maacore import backend as module
+
+    async def device_ready(_profile, _settings):
+        return None
+
+    async def game_already_running(_profile, _settings):
+        return True
+
+    monkeypatch.setattr(module, "worker_main", startup_fault_worker)
+    monkeypatch.setattr(module, "wait_for_device", device_ready)
+    monkeypatch.setattr(module, "open_game_client", game_already_running)
+    library = tmp_path / library_name()
+    library.write_bytes(b"startup IPC fixture")
+    profile = {
+        "runtime_root": str(tmp_path),
+        "adb_path": sys.executable,
+        "expected_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+        "startup": {"client_type": "Official"},
+    }
+    backend = MaaCoreBackend(tmp_path / "workers")
+    service = TacticsService(lambda: backend, {"fault": profile}, limits_enabled=False)
+    args = {"device_profile": "fault", "request_id": "wake"}
+    try:
+        receipt = await service.call("start_game", args)
+        await asyncio.wait_for(service.tasks[receipt["operation_id"]], 6)
+        ref = {"session_id": receipt["session_id"]}
+        result = await service.call(
+            "get_operation", {**ref, "operation_id": receipt["operation_id"]}
+        )
+        assert result["lifecycle"] == "failed" and result["error"]["code"] == "DEVICE_DISCONNECTED"
+        assert result["error"]["effect_may_have_occurred"]
+        assert await service.call("start_game", args) == result
+        status = await service.call("get_session_status", ref)
+        assert status["status"] == "faulted" and status["active_operation_id"] is None
+        assert not status["connected"]
+        assert backend.process is None and backend.exit_code == 23
+        assert not backend.pending
+    finally:
+        await service.close()
+
+
 def hybrid_fault_worker(connection, _directory):
     checkpoint = {
         "checkpoint_id": "1:1",
@@ -80,7 +132,11 @@ def hybrid_fault_worker(connection, _directory):
         elif command == "hybrid_state":
             result = state
         elif command == "initialize":
-            result = {"backend": "fault-fixture", "battle_features": ["hybrid_control_v1"]}
+            result = {
+                "backend": "fault-fixture",
+                "battle_features": ["hybrid_control_v1"],
+                "input_guard_version": 1,
+            }
         else:
             result = {}
         connection.send({"id": request["id"], "result": result})
@@ -88,9 +144,7 @@ def hybrid_fault_worker(connection, _directory):
 
 async def test_native_worker_death_during_resume_quarantines_checkpoint(tmp_path, monkeypatch):
     from maatactics.backends.maacore import backend as module
-    from maatactics.copilot import prepare_document
-    from maatactics.domain import Operation, TacticsError
-    from maatactics.hybrid import HybridRun
+    from maatactics.domain import TacticsError
 
     monkeypatch.setattr(module, "worker_main", hybrid_fault_worker)
     library = tmp_path / library_name()
@@ -103,52 +157,95 @@ async def test_native_worker_death_during_resume_quarantines_checkpoint(tmp_path
     backend = MaaCoreBackend(tmp_path / "workers")
     device = MockBackend()
     await device.connect({})
-    device.paused = True
+    device.in_battle = False
+    execute = backend.execute_copilot
+
+    async def start_exercise(document, formation, on_event, hybrid=False):
+        device.in_battle = True
+        return await execute(document, formation, on_event, hybrid=hybrid)
+
     monkeypatch.setattr(backend, "capture", device.capture)
+    monkeypatch.setattr(backend, "observe", device.observe)
+    monkeypatch.setattr(backend, "set_stage", device.set_stage)
+    monkeypatch.setattr(backend, "validate_copilot", device.validate_copilot)
+    monkeypatch.setattr(backend, "execute_copilot", start_exercise)
     monkeypatch.setattr(backend, "toggle_battle_pause", device.toggle_battle_pause)
     service = TacticsService(
         lambda: backend, {"fault": profile}, capture_interval=0, limits_enabled=False
     )
+
+    async def finish(receipt):
+        await asyncio.wait_for(service.tasks[receipt["operation_id"]], 6)
+        return await service.call(
+            "get_operation",
+            {key: receipt[key] for key in ("session_id", "operation_id")},
+        )
+
     try:
         receipt = await service.call(
             "connect_device", {"device_profile": "fault", "request_id": "connect"}
         )
-        await service.tasks[receipt["operation_id"]]
-        session = service.sessions[receipt["session_id"]]
-        session.stage = {"stage_id": "main_01-07", "width": 11, "height": 7}
-        session.control_owner = "agent"
-        doc = prepare_document({"stage_name": "main_01-07", "actions": [{"type": "Output"}]})
-        parent = Operation(session.session_id, session.epoch, "start_copilot", 30000)
-        parent.lifecycle = "running"
-        session.operations[parent.operation_id] = parent
-        hybrid = HybridRun(parent.operation_id, doc)
-        service.hybrid_runs[session.session_id] = hybrid
-        run = asyncio.create_task(
-            backend.execute_copilot(doc.json(), False, lambda _: None, hybrid=True)
+        assert (await finish(receipt))["lifecycle"] == "completed"
+        ref = {"session_id": receipt["session_id"], "epoch": 1}
+        bound = await finish(
+            await service.call(
+                "set_stage", {**ref, "stage_name": "main_01-07", "request_id": "bind"}
+            )
         )
-        await asyncio.sleep(0)
-        hybrid.state = await backend.hybrid_command({"kind": "pause"})
-        ref = {"session_id": session.session_id, "epoch": session.epoch}
+        ref["epoch"] = bound["result"]["epoch"]
+        loaded = await finish(
+            await service.call(
+                "load_copilot",
+                {
+                    **ref,
+                    "request_id": "load",
+                    "document": {"stage_name": "main_01-07", "actions": [{"type": "Output"}]},
+                },
+            )
+        )
+        shot = await service.call("get_screenshot", ref)
+        run = await service.call(
+            "start_copilot",
+            {
+                **ref,
+                "request_id": "start",
+                "copilot_id": loaded["result"]["copilot_id"],
+                "expected_snapshot_id": shot["snapshot_id"],
+                "hybrid": True,
+            },
+        )
+        paused = await finish(
+            await service.call(
+                "pause_copilot", {**ref, "run_id": run["operation_id"], "request_id": "pause"}
+            )
+        )
+        assert paused["lifecycle"] == "completed", paused
+        ref["epoch"] = paused["result"]["epoch"]
+        checkpoint = paused["result"]["hybrid"]["checkpoint"]
         shot = await service.call("get_screenshot", ref)
         lease = {
             **ref,
-            "run_id": parent.operation_id,
+            "run_id": run["operation_id"],
             "request_id": "resume",
             "expected_snapshot_id": shot["snapshot_id"],
-            "checkpoint_id": "1:1",
-            "plan_revision": 1,
-            "action_sequence": 0,
+            **{
+                key: checkpoint[key]
+                for key in ("checkpoint_id", "plan_revision", "action_sequence")
+            },
         }
-        resume = await service.call("resume_copilot", lease)
-        await asyncio.wait_for(service.tasks[resume["operation_id"]], 6)
-        with pytest.raises(TacticsError) as error:
-            await asyncio.wait_for(run, 2)
-        assert error.value.code == "DEVICE_DISCONNECTED"
-        assert session.status == "faulted" and not session.connected
-        assert not hybrid.active and not backend.pending
+        resumed = await finish(await service.call("resume_copilot", lease))
+        assert resumed["lifecycle"] == "failed", resumed
+        assert resumed["error"]["code"] == "DEVICE_DISCONNECTED"
+        stopped = await finish(run)
+        assert stopped["lifecycle"] == "failed", stopped
+        assert stopped["error"]["code"] == "DEVICE_DISCONNECTED"
+        session = await service.call("get_session_status", ref)
+        assert session["status"] == "faulted" and not session["connected"]
+        assert session["control_owner"] == "none" and session["active_operation_id"] is None
+        assert not backend.pending
         with pytest.raises(TacticsError) as error:
             await service.call(
-                "resume_copilot", {**lease, "request_id": "retry", "epoch": session.epoch}
+                "resume_copilot", {**lease, "request_id": "retry", "epoch": session["epoch"]}
             )
         assert error.value.code == "HYBRID_ENDED"
     finally:

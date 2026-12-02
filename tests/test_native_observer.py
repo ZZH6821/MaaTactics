@@ -57,7 +57,9 @@ async def test_passive_observation_keeps_uncertainty_and_engine_records_distinct
         assert state["fields"]["skill_states"]["status"] == "experimental"
         assert not backend.actions and backend.pause_clicks == 0
         assert backend.observations == 1
-        assert shot["analysis_completed_at"] >= shot["capture_completed_at"]
+        assert shot["capture_started_at"] <= shot["capture_completed_at"]
+        assert shot["observed_at"] == shot["capture_completed_at"] <= shot["analysis_completed_at"]
+        assert state["fields"]["cost"]["observed_at"] == shot["capture_completed_at"]
         service.frames[shot["snapshot_id"]].captured_monotonic = time.monotonic() - 6
         stale = await service.call("get_battle_state", ref)
         assert stale["fields"]["cost"]["status"] == "stale"
