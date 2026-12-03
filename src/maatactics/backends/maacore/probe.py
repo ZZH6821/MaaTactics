@@ -10,11 +10,14 @@ from typing import Any
 
 from .abi import MaaCoreABI
 from .params import action_params, stage_params
+from .startup import CLIENT_PACKAGES
 
 PINNED_MAA_SHA = "67478591379d441e25a59156047c3f6163520fb7"
 
 
-def run_contract(api: Any, output_dir: Path) -> dict[str, Any]:
+def run_contract(
+    api: Any, output_dir: Path, *, client_type: str | None = None, guard_roster: bool = False
+) -> dict[str, Any]:
     action = {"type": "Deploy", "name": "芬", "location": [4, 5], "direction": "Left"}
     report: dict[str, Any] = {
         "schema_version": "1.0",
@@ -25,17 +28,37 @@ def run_contract(api: Any, output_dir: Path) -> dict[str, Any]:
         "checks": {},
     }
     try:
-        api.initialize(output_dir / "user-data")
+        options = {}
+        if client_type:
+            options["startup_client_type"] = client_type
+        if guard_roster:
+            options["guard_roster"] = True
+        api.initialize(output_dir / "user-data", **options)
         report["runtime_version"] = api.version()
         cases = {
-            "valid_stage": stage_params("1-7"),
-            "invalid_stage": stage_params("MaaTactics-Definitely-Invalid-Stage"),
-            "documented_single_action": {"type": "copilot", "subtype": "action", "details": action},
-            "source_actions_array": action_params(action),
+            "valid_stage": ("SingleStep", stage_params("1-7"), True),
+            "invalid_stage": (
+                "SingleStep",
+                stage_params("MaaTactics-Definitely-Invalid-Stage"),
+                False,
+            ),
+            "documented_single_action": (
+                "SingleStep",
+                {"type": "copilot", "subtype": "action", "details": action},
+                False,
+            ),
+            "source_actions_array": ("SingleStep", action_params(action), True),
         }
-        for name, params in cases.items():
-            task_id = api.append("SingleStep", params)
-            expected = name in {"valid_stage", "source_actions_array"}
+        if client_type:
+            cases["startup"] = (
+                "StartUp",
+                {"client_type": client_type, "start_game_enabled": False},
+                True,
+            )
+        if guard_roster:
+            cases["roster"] = ("OperBox", {}, True)
+        for name, (task_type, params, expected) in cases.items():
+            task_id = api.append(task_type, params)
             report["checks"][name] = {
                 "task_id": task_id,
                 "accepted": task_id > 0,
@@ -54,6 +77,9 @@ def run_contract(api: Any, output_dir: Path) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-root", type=Path, required=True)
+    parser.add_argument("--resource-root", type=Path)
+    parser.add_argument("--client-type", choices=CLIENT_PACKAGES)
+    parser.add_argument("--guard-roster", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/probe"))
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
@@ -63,8 +89,11 @@ def main() -> None:
     result_file = output / "report.json"
     if args.child:
         try:
-            api = MaaCoreABI(args.runtime_root)
-            report = run_contract(api, output)
+            api = MaaCoreABI(args.runtime_root, args.resource_root)
+            report = run_contract(
+                api, output, client_type=args.client_type, guard_roster=args.guard_roster
+            )
+            report["resource_profile"] = api.resource_profile
             with api.library_path.open("rb") as library:
                 report["library_sha256"] = hashlib.file_digest(library, "sha256").hexdigest()
         except Exception as error:
@@ -84,6 +113,12 @@ def main() -> None:
         "--output-dir",
         str(output),
     ]
+    if args.resource_root:
+        command.extend(["--resource-root", str(args.resource_root.resolve())])
+    if args.client_type:
+        command.extend(["--client-type", args.client_type])
+    if args.guard_roster:
+        command.append("--guard-roster")
     result_file.unlink(missing_ok=True)
     try:
         with (output / "worker.log").open("w", encoding="utf-8") as log:
