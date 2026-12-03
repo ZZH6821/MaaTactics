@@ -38,9 +38,15 @@ def hung_worker(connection, _directory):
             time.sleep(60)
 
 
-def progress_worker(connection, _directory):
+def progress_worker(connection, directory):
+    from pathlib import Path
+
     while True:
         request = connection.recv()
+        if request["command"] == "initialize":
+            seeded = (Path(directory) / "user-data/cache/avatars/avatar.png").is_file()
+            connection.send({"id": request["id"], "result": {"avatar_seeded": seeded}})
+            continue
         if request["command"] == "execute_copilot":
             connection.send(
                 {
@@ -54,6 +60,32 @@ def progress_worker(connection, _directory):
         connection.send({"id": request["id"], "result": {"native_task_outcome": "completed"}})
         if request["command"] == "close":
             return
+
+
+async def test_battle_worker_copies_prepared_avatar_cache(tmp_path, monkeypatch):
+    from maatactics.backends.maacore import backend as module
+
+    monkeypatch.setattr(module, "worker_main", progress_worker)
+    library = tmp_path / library_name()
+    library.write_bytes(b"avatar cache IPC fixture")
+    avatar = tmp_path / "cache/avatars/avatar.png"
+    avatar.parent.mkdir(parents=True)
+    avatar.write_bytes(b"local avatar")
+    profile = {
+        "runtime_root": str(tmp_path),
+        "adb_path": sys.executable,
+        "expected_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+        "expected_resource_sha256": "pinned resource fixture",
+    }
+    for _ in range(2):
+        backend = MaaCoreBackend(tmp_path)
+        try:
+            assert (await backend.connect(profile))["avatar_seeded"]
+        finally:
+            await backend.close()
+    copies = list(tmp_path.glob("worker-*/user-data/cache/avatars/avatar.png"))
+    assert len(copies) == 2
+    assert all(copy.read_bytes() == avatar.read_bytes() for copy in copies)
 
 
 def startup_fault_worker(connection, _directory):

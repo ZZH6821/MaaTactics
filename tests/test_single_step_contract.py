@@ -48,6 +48,30 @@ def test_probe_closes_on_initialization_failure(tmp_path):
     assert api.calls == ["close"]
 
 
+def test_probe_checks_configured_startup_and_roster_without_starting_tasks(tmp_path):
+    class FullProbeAPI(ProbeAPI):
+        def initialize(self, path, **options):
+            super().initialize(path)
+            assert options == {"startup_client_type": "Official", "guard_roster": True}
+
+        def append(self, task_type, params):
+            if task_type == "StartUp":
+                assert params == {"client_type": "Official", "start_game_enabled": False}
+                self.calls.append(task_type)
+                return 3
+            if task_type == "OperBox":
+                assert not params
+                self.calls.append(task_type)
+                return 4
+            return super().append(task_type, params)
+
+    api = FullProbeAPI()
+    report = run_contract(api, tmp_path, client_type="Official", guard_roster=True)
+    assert report["passed"]
+    assert api.calls[-3:] == ["StartUp", "OperBox", "close"]
+    assert not report["device_connected"] and not report["tasks_started"]
+
+
 def test_source_contract_wraps_actions():
     assert action_params({"type": "Skill", "location": [2, 3], "timeout": 0})["details"] == {
         "actions": [{"type": "Skill", "location": [2, 3], "timeout": 0}]

@@ -26,13 +26,13 @@
         3
       ],
       "direction": "Right",
-      "costs": 12,
+      "costs": 14,
       "timeout": 20000
     },
     {
       "type": "技能",
       "name": "主力",
-      "pre_delay": 2500,
+      "pre_delay": 8000,
       "timeout": 15000
     },
     {
