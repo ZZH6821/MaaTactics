@@ -52,10 +52,10 @@ Ready 正类 TP=1、FP=0、FN=0、TN=3。位置由人工标签植入内存，
 
 ## 复验与记录
 
-- [原生契约](validation/p4-native-contract.json)
-- [实机动作](validation/p4-device-scenario.json)
-- [视觉报告](validation/p4-vision-benchmark.json)
-- [补丁复现](validation/p4-patch-check.json)
+- [原生契约](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p4-native-contract.json)
+- [实机动作](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p4-device-scenario.json)
+- [视觉报告](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p4-vision-benchmark.json)
+- [补丁复现](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p4-patch-check.json)
 - `tests/fixtures/vision/p4-private-frames.json`：原图路径、SHA、标签、修订与覆盖。
 - `artifacts/p4-real-actions/`、`artifacts/p4-cleanup/`：本机原图/日志，Git 忽略。
 - `native/maacore/manifest.json`：基线/补丁/构建摘要，不分发原生二进制。

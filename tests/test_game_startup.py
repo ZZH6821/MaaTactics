@@ -253,10 +253,17 @@ def test_running_game_is_never_restarted_or_navigated_from_unknown_screen(monkey
 @pytest.mark.parametrize("processes", ["", "NAME\ncom.hypergryph.arknights", "NAME\nsystem_server"])
 async def test_startup_launches_only_when_process_is_verified_stopped(monkeypatch, processes):
     calls = []
+    component = "com.hypergryph.arknights/com.u8.sdk.U8UnityContext"
 
-    async def adb(executable, *args):
+    async def adb(executable, *args, merge_stderr=False):
         calls.append(args)
-        return processes if args[3] == "ps" else "Starting: Intent"
+        if args[3] == "ps":
+            return processes
+        if args[3] == "cmd":
+            assert not merge_stderr
+            return f"priority=0 preferredOrder=0\n{component}"
+        assert merge_stderr
+        return "Starting: Intent"
 
     monkeypatch.setattr(startup, "_adb", adb)
     profile = {"adb_path": "adb", "address": "fixture"}
@@ -271,5 +278,37 @@ async def test_startup_launches_only_when_process_is_verified_stopped(monkeypatc
         assert len(calls) == 1
     else:
         assert await startup.open_game_client(profile, settings) is False
-        assert calls[1][3:5] == ("am", "start")
+        assert calls[1][3:7] == ("cmd", "package", "resolve-activity", "--brief")
         assert calls[1][-2:] == ("-p", "com.hypergryph.arknights")
+        assert calls[2][3:5] == ("am", "start")
+        assert calls[2][-2:] == ("-n", component)
+
+
+@pytest.mark.parametrize(
+    "resolved, launch_attempted",
+    [
+        ("No activity found", False),
+        ("com.android.settings/.Settings", False),
+        ("com.hypergryph.arknights/.MainActivity", True),
+    ],
+)
+async def test_startup_rejects_unresolved_or_failed_launch(monkeypatch, resolved, launch_attempted):
+    calls = []
+
+    async def adb(executable, *args, merge_stderr=False):
+        calls.append(args[3])
+        if args[3] == "ps":
+            return "NAME\nsystem_server"
+        if args[3] == "cmd":
+            return resolved
+        assert merge_stderr
+        return "Starting: Intent\nError: Activity not started"
+
+    monkeypatch.setattr(startup, "_adb", adb)
+    with pytest.raises(TacticsError) as error:
+        await startup.open_game_client(
+            {"adb_path": "adb", "address": "fixture"}, {"client_type": "Official"}
+        )
+    assert error.value.code == "GAME_LAUNCH_FAILED"
+    assert error.value.effect_may_have_occurred is launch_attempted
+    assert calls == (["ps", "cmd", "am"] if launch_attempted else ["ps", "cmd"])

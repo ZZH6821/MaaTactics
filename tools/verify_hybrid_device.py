@@ -8,12 +8,13 @@ import sys
 from pathlib import Path
 
 from capture_device import wait_operation
+from game_client import CLIENT_PACKAGES, read_game_client
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.shared.exceptions import MCPError
 
 
-async def verify(config, profile, output):
+async def verify(config, profile, output, *, client_type=None):
     output.mkdir(parents=True, exist_ok=True)
     params = StdioServerParameters(
         command=sys.executable,
@@ -24,6 +25,7 @@ async def verify(config, profile, output):
     )
     ref = {}
     run_id = None
+    game_before = game_after = None
     async with Client(params, read_timeout_seconds=40) as client:
 
         async def call(name, args):
@@ -65,15 +67,18 @@ async def verify(config, profile, output):
                 await evidence(f"{label}.{phase}", data.get(f"{phase}_snapshot_id"))
             return data["result"]
 
-        async def shot():
+        async def shot(label):
             data = await call("get_screenshot", ref)
             if data["age_ms"] > 5000:
                 await asyncio.sleep(0.6)
                 data = await call("get_screenshot", ref)
+            record(f"snapshot.{label}", data)
+            if data["age_ms"] > 5000 or data["epoch"] != ref["epoch"]:
+                raise RuntimeError(f"Invalid reference snapshot for {label}")
             return data
 
         async def action(tool_name, **arguments):
-            frame = await shot()
+            frame = await shot(tool_name)
             return await finish(
                 tool_name,
                 await call(
@@ -108,6 +113,9 @@ async def verify(config, profile, output):
             ref.update(session_id=connect["session_id"], epoch=1)
             runtime = await finish("connect", connect)
             assert runtime["hybrid_abi_version"] == 1
+            if client_type:
+                game_before = await read_game_client(config, profile, client_type)
+                record("game_client.before", game_before)
             bound = await finish(
                 "bind",
                 await call("set_stage", {**ref, "stage_name": "main_01-07", "request_id": "bind"}),
@@ -117,9 +125,13 @@ async def verify(config, profile, output):
                 "load",
                 await call("load_copilot", {**ref, "document": document, "request_id": "load"}),
             )
-            frame = await shot()
+            frame = await shot("start_copilot")
             await evidence("formation", frame["snapshot_id"])
-            assert frame["pause_observation"]["state"] == "unknown"
+            if (
+                not frame["exercise_formation_verified"]
+                or frame["pause_observation"]["state"] != "unknown"
+            ):
+                raise RuntimeError("Copilot requires a verified exercise formation")
             started = await call(
                 "start_copilot",
                 {
@@ -176,7 +188,7 @@ async def verify(config, profile, output):
             parsed = json.loads(plan.contents[0].text)
             assert parsed["skipped_indices"] == [3] and parsed["revision"] == 2
             record("revision_resource", parsed)
-            frame = await shot()
+            frame = await shot("resume_copilot")
             resumed = await finish(
                 "resume",
                 await call(
@@ -197,23 +209,32 @@ async def verify(config, profile, output):
                 if e["details"].get("what") == "HybridActionCompleted"
             ]
             assert completed == [0, 1, 2, 4, 5], completed
-            status = await call("get_session_status", {})
-            ref["epoch"] = status["epoch"]
-            await action("pause_battle")
-            record(
-                "passed", {"indices": completed, "run_id": run_id, "requires_visual_review": True}
-            )
         finally:
             if ref:
-                if run_id:
-                    state = await progress()
-                    if state["lifecycle"] in {"accepted", "running"}:
-                        await finish(
-                            "stop", await call("stop_operations", {"session_id": ref["session_id"]})
-                        )
-                await finish(
-                    "disconnect", await call("disconnect_device", {"session_id": ref["session_id"]})
-                )
+                session = {"session_id": ref["session_id"]}
+                try:
+                    stopped = await finish("stop", await call("stop_operations", session))
+                    assert stopped["new_inputs_stopped"]
+                finally:
+                    closed = await finish("disconnect", await call("disconnect_device", session))
+                    assert closed["status"] == "closed"
+                    if game_before is not None:
+                        try:
+                            game_after = await read_game_client(config, profile, client_type)
+                        except RuntimeError as error:
+                            record("game_client.after", {"error": str(error)})
+                        else:
+                            record("game_client.after", game_after)
+                            if game_before != game_after:
+                                record(
+                                    "game_client.changed",
+                                    {"before": game_before, "after": game_after},
+                                )
+        if game_before is not None and game_after is None:
+            raise RuntimeError("Could not confirm the installed game client after the exercise")
+        if game_before != game_after:
+            raise RuntimeError("The installed game client changed during the exercise")
+        record("passed", {"indices": completed, "run_id": run_id, "requires_visual_review": True})
 
 
 if __name__ == "__main__":
@@ -221,6 +242,7 @@ if __name__ == "__main__":
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--client-type", choices=CLIENT_PACKAGES)
     parser.add_argument("--confirmed-exercise-formation", action="store_true", required=True)
     args = parser.parse_args()
-    asyncio.run(verify(args.config, args.profile, args.output))
+    asyncio.run(verify(args.config, args.profile, args.output, client_type=args.client_type))

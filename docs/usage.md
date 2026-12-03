@@ -47,6 +47,23 @@ Copy-Item configs/example.toml configs/mumu.local.toml
 uv run --locked maatactics-probe --runtime-root 'C:\path\to\MAA' --output-dir artifacts/probe
 ```
 
+#### 升级后准备实机测试
+
+完整 MAA 升级后，用已有本机配置生成本轮测试配置。命令在独立进程中加载当前安装并只验证任务入队，按配置补查启动渠道和名单输入守卫。指定一个新目录存放配置、探针和预检报告。
+
+```powershell
+$runDir = 'artifacts/full-maa-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+uv run --locked python tools/prepare_full_device_test.py `
+  --config configs/mumu.local.toml --profile mumu --output-dir $runDir
+uv run --locked python tools/capture_device.py `
+  --config "$runDir/device.local.toml" --profile mumu --client-type Official `
+  --output "$runDir/capture.png"
+```
+
+后续 MCP 调用使用同一份生成的 `device.local.toml`。生成配置沿用原配置的 `data_root`，名单测试应使用测试账号别名和测试数据目录。每份 `preflight.json` 记录 MaaCore 版本、核心库、同目录原生库和资源的指纹。可通过 `--previous-report <上一次的 preflight.json>` 比较设备运行时与独立唤醒运行时。预检失败时查看输出目录中的探针报告；安装在测试期间更新时，先结束旧会话，再为新安装生成新配置。
+
+如选用带完整 MAA 唤醒配置的 `battle-v1`，预检校验已有的战斗 DLL 与资源清单指纹，仅为该完整唤醒运行时生成新的核心库指纹。成功预检与只读取图提供了兼容和接入证据，按[实机测试指引](device-testing.md#按改动选择测试)选择并记录后续场景。
+
 ### 构建 `battle-v1`
 
 Windows x64 实测工具链为 Visual Studio 2026 C++ 和 CMake 4.4.5。构建脚本会从固定 MaaCore 提交导出源码，应用战斗和输入安全补丁并校验 MaaUtils 和 MaaDeps。下列命令在源码目录执行，构建和缓存都位于 Git 忽略的 `build/`。
@@ -70,12 +87,25 @@ uv run --locked python tools/prepare_battle_resources.py `
 
 完整 MAA 使用完整资源，精简运行时使用 `battle-v1` 资源。混用时返回 `RESOURCE_UNVERIFIED`。精简模式检查资源清单及各文件的大小和 SHA-256。更新时生成新目录，配置对应的 DLL 和资源清单摘要，关闭旧会话后重连。保留旧目录和对应配置可用于回滚。
 
+按名称部署依赖干员头像识别。可将同一套资源下、与当前皮肤匹配的 MaaCore 头像缓存放到配置的 `data_root/cache/avatars/`。`battle-v1` 会把该目录复制到每个新 Worker 的独立用户目录。
+
 ### 验证连接并接入 MCP 客户端
 
-以下命令通过 MCP 连接、保存截图并断开，只用于检查设备接入。截图和清理回执写入 `artifacts/device/`。
+以下命令通过 MCP 连接、保存截图并断开，只用于检查设备接入。传入实际渠道后，`capture.json` 同时保存目标 Android 实例的包名、版本号、版本代码和可读到的安装更新时间。用新目录保存每轮截图与清理回执。
 
 ```powershell
-uv run --locked python tools/capture_device.py --config configs/mumu.local.toml --profile mumu
+$runDir = 'artifacts/device-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+uv run --locked python tools/capture_device.py `
+  --config configs/mumu.local.toml --profile mumu --client-type Official `
+  --output "$runDir/capture.png"
+```
+
+也可在目标 ADB 设备已在线时单独读取包信息，例如人工操作前后或断连场景恢复后。命令只查询已安装的包。
+
+```powershell
+uv run --locked python tools/game_client.py `
+  --config configs/mumu.local.toml --profile mumu --client-type Official `
+  --output "$runDir/game-client.json"
 ```
 
 连接成功后，将快速开始的客户端参数末尾从 `--mock` 改为 `"--config", "configs/mumu.local.toml"`。实机调用使用 `device_profile` 为 `mumu`。建议 MCP 客户端读超时至少 40 秒，冷启动时要加载识别模型。
@@ -97,7 +127,7 @@ emulator_args = ['control', '-v', '0', 'launch']
 
 调用 `start_game`，传入 `device_profile` 和唯一的 `request_id`。工具会在需要时启动模拟器、等待 Android 就绪、执行 MAA `StartUp` 并识别游戏首页。用回执中的 `session_id` 和 `operation_id` 调用 `get_operation`。完成回执中的 `home_verified=true` 表示已识别首页，`result.epoch` 可用于后续截图或绑定关卡。已有同配置的空闲会话会被复用，并清除之前的战斗上下文。默认超时 5 分钟，可用 `timeout_ms` 覆盖，或用 `cancel_operation` 停止此次唤醒。
 
-旧版唤醒流程已在 Windows x64、MuMu 12、国服和完整 MaaCore v6.23.1 上验收。新增的 Android 启动和首页前置检查通过离线回归，仍待实机复验。
+2026-12-03 在 Windows x64、MuMu 12、国服客户端 `2.8.01` 和完整 MaaCore `v6.23.3` 上实机确认，`start_game` 能从停止的 Android 游戏进程启动客户端并识别首页，再次唤醒可复用同一会话。
 
 ## MCP 会话操作
 
@@ -147,7 +177,10 @@ uv run --locked pytest -m 'not native and not device'
 使用支持混合控制的 `battle-v1` 设备配置，在 MuMu 中手动进入国服普通 1-7，确认当前账号、关卡和演习编队。随后显式启用实机脚本，按本机配置替换路径和设备名。
 
 ```powershell
+$runDir = 'artifacts/hybrid-device-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 uv run --locked python tools/verify_hybrid_device.py `
-  --config configs/mumu.local.toml --profile mumu `
-  --output artifacts/hybrid-device --confirmed-exercise-formation
+  --config configs/mumu.local.toml --profile mumu --client-type Official `
+  --output $runDir --confirmed-exercise-formation
 ```
+
+脚本在演习前及清理后读取包信息，记录战术引用帧的年龄、动作终态、停止和断开回执。包信息变化时，保留本轮证据供排查。脚本成功后仍需核对关键截图、原生日志中的停止后输入和 Worker 退出情况，再将本轮计入实机结果。[游戏客户端更新后的复验](device-testing.md#游戏客户端更新后的复验) · [P5 实机验收档案](archive/p5-acceptance.md)

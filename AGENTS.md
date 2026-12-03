@@ -3,13 +3,14 @@
 ## 开始任务
 
 - 用 `git status --short --branch`、`git branch -vv` 和 `git worktree list` 确认工作区、上游和已有分支。保留用户的未提交改动。已有工作区和任务分支可用时，继续在原处工作。
+- 改动涉及设备、MaaCore、战斗、名单、Copilot、输入保护或 Worker 时，先读[实机测试指引](docs/device-testing.md#按改动选择测试)，确定需要的场景和已有证据的适用范围。
 - 本地 `main` 跟踪 `origin/main`。开始新任务时先 `git fetch origin`，再从 `origin/main` 创建主题分支。用 `feat/<主题>`、`fix/<主题>` 或 `docs/<主题>` 命名。更新干净的本地 `main` 时使用 `git pull --ff-only`。遇到分叉时先查看双方独有的提交，再决定如何同步。
 - 如果任务提交已落在本地 `main`，先用 `git switch -c <主题分支> main` 保全它们。确认工作区干净、`origin/main` 是原 `main` 的祖先、原 `main` 的提交均可从主题分支到达，且其他工作区未检出 `main` 后，再用 `git branch -f main origin/main` 对齐本地默认分支。
 
 ## 验证与提交
 
 - 把实现、相应测试和使用说明按目的组织成提交。沿用 `feat:`、`fix:`、`docs:` 等提交前缀。与当前任务无关的改动留给原任务处理。
-- 修改代码时运行与 GitHub Actions 一致的检查。涉及原生运行时或设备行为时，按[使用说明](docs/usage.md)补充相关验证，并记录实际运行的检查和结果。
+- 修改代码时运行与 GitHub Actions 一致的检查。按[实机测试指引](docs/device-testing.md#如何准备和取证)在相应场景显式启用实机操作。交付前记录实际运行、复用及仍待验证的场景和证据。设备、账号或界面准备受阻时说明具体前置条件。
 
   ```powershell
   uv run --locked ruff check src tests tools
