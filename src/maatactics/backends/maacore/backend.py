@@ -2,6 +2,7 @@
 
 import asyncio
 import multiprocessing
+import shutil
 import threading
 from pathlib import Path
 from typing import Any
@@ -42,9 +43,12 @@ class MaaCoreBackend:
         if not Path(profile["adb_path"]).is_file():
             raise TacticsError("PROFILE_UNKNOWN", "Configured ADB executable is missing")
         self._loop = asyncio.get_running_loop()
+        directory = self.data_root / new_id("worker")
+        avatars = self.data_root / "cache" / "avatars"
+        if profile.get("expected_resource_sha256") and avatars.is_dir():
+            shutil.copytree(avatars, directory / "user-data" / "cache" / "avatars")
         context = multiprocessing.get_context("spawn")
         parent, child = context.Pipe()
-        directory = self.data_root / new_id("worker")
         self.process = context.Process(
             target=worker_main, args=(child, str(directory)), daemon=True
         )

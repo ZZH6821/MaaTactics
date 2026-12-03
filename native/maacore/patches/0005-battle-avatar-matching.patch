@@ -1,0 +1,60 @@
+diff --git a/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.cpp b/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.cpp
+--- a/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.cpp
++++ b/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.cpp
+@@ -37,6 +37,13 @@
+     m_load_future = std::async(std::launch::async, &AvatarCacheManager::_load, this, std::move(waiting_to_load));
+ 
+     return true;
++}
++
++void asst::AvatarCacheManager::wait_for_load() const
++{
++    if (m_load_future.valid()) {
++        m_load_future.wait();
++    }
+ }
+ 
+ const asst::AvatarCacheManager::AvatarsMap& asst::AvatarCacheManager::get_avatars(battle::Role role)
+diff --git a/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.h b/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.h
+--- a/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.h
++++ b/src/MaaCore/Config/Miscellaneous/AvatarCacheManager.h
+@@ -24,6 +24,7 @@
+     virtual bool load(const std::filesystem::path& path) override;
+ 
+     const AvatarsMap& get_avatars(battle::Role role);
++    void wait_for_load() const;
+     void remove_confusing_avatars();
+     void set_avatar(const std::string& name, battle::Role role, const cv::Mat& avatar, bool overlay = true);
+ 
+diff --git a/src/MaaCore/Config/ResourceLoader.cpp b/src/MaaCore/Config/ResourceLoader.cpp
+--- a/src/MaaCore/Config/ResourceLoader.cpp
++++ b/src/MaaCore/Config/ResourceLoader.cpp
+@@ -142,7 +142,9 @@
+     }
+     const auto avatars = UserDir.get() / "cache/avatars"_p;
+     std::filesystem::create_directories(avatars);
++    // Load the local deployment templates before the guarded battle task starts.
+     AvatarCacheManager::get_instance().load(avatars);
++    AvatarCacheManager::get_instance().wait_for_load();
+ #else
+ 
+     // ==================== 辅助 lambda：资源加载与错误处理 ====================
+diff --git a/src/MaaCore/Task/BattleHelper.cpp b/src/MaaCore/Task/BattleHelper.cpp
+--- a/src/MaaCore/Task/BattleHelper.cpp
++++ b/src/MaaCore/Task/BattleHelper.cpp
+@@ -310,6 +310,15 @@
+         return false;
+     }
+     identify_deployment_passive(oper_result_opt->deployment);
++    for (auto& oper : oper_result_opt->deployment) {
++        if (oper.name.empty()) {
++            if (const auto match = analyze_oper_with_cache(oper, AvatarCache.get_avatars(oper.role))) {
++                oper.name = match->templ_info.name;
++                oper.location_type = BattleData.get_location_type(oper.role, oper.name);
++                oper.is_usual_location = battle::get_role_usual_location(oper.role) == oper.location_type;
++            }
++        }
++    }
+     m_cur_deployment_opers = std::move(oper_result_opt->deployment);
+     for (const auto& oper : m_cur_deployment_opers) {
+         if (!oper.name.empty()) {

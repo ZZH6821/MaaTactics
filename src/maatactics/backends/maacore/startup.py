@@ -1,6 +1,8 @@
 """Local settings and ADB readiness for the MAA StartUp task."""
 
 import asyncio
+import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -57,13 +59,13 @@ def startup_worker_profile(profile: dict, settings: dict) -> dict:
     return worker_profile
 
 
-async def _adb(executable: Path, *args: str) -> str:
+async def _adb(executable: Path, *args: str, merge_stderr: bool = False) -> str:
     process = await asyncio.create_subprocess_exec(
         str(executable),
         *args,
         stdin=subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=asyncio.subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
         creationflags=CREATE_NO_WINDOW,
     )
     try:
@@ -92,17 +94,38 @@ async def open_game_client(profile: dict, settings: dict) -> bool:
         return True
     if not settings.get("start_game_enabled", True):
         raise TacticsError("STARTUP_PRECONDITION", "The configured game client is stopped")
+
+    launcher_intent = (
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.LAUNCHER",
+    )
+    resolved = await _adb(
+        adb,
+        *device,
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        *launcher_intent,
+        "-p",
+        package,
+    )
+    component = resolved.rsplit("\n", 1)[-1].strip()
+    if not re.fullmatch(rf"{re.escape(package)}/[\w.$]+", component, re.ASCII):
+        raise TacticsError("GAME_LAUNCH_FAILED", "Could not resolve the configured game launcher")
+
+    # A package-scoped implicit intent can exclude force-stopped applications.
     result = await _adb(
         adb,
         *device,
         "am",
         "start",
-        "-a",
-        "android.intent.action.MAIN",
-        "-c",
-        "android.intent.category.LAUNCHER",
-        "-p",
-        package,
+        *launcher_intent,
+        "-n",
+        shlex.quote(component),
+        merge_stderr=True,
     )
     if not result.startswith("Starting:") or any(
         line.lstrip().startswith(("Error", "Exception", "Warning")) for line in result.splitlines()
