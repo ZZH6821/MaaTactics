@@ -1,8 +1,6 @@
-# P3 Copilot 接口
+# Copilot 接口
 
-三个工具均通过标准 MCP stdio 提供。业务实现位于 `application.py`，与 MCP 类型无关。
-可机器读取的完整输入 JSON Schema 位于 `src/maatactics/tool-input-schemas.json`，根对象拒绝额外参数；
-作业文档允许额外协议字段，保留其 JSON 语义，不重写动作、分组或条件。
+以下工具通过 MCP stdio 提供，由 `CopilotUseCases` 实现。工具输入的根对象拒绝额外参数。作业文档允许额外协议字段，保留动作、分组和条件的 JSON 语义。[用例实现](../src/maatactics/copilot_service.py) · [工具 Schema](../src/maatactics/tool-input-schemas.json)
 
 ## load_copilot
 
@@ -90,7 +88,7 @@ Mock 明确返回 `mock_structural_only`，不冒充原生解析。
 
 ## get_copilot_progress
 
-输入：`session_id: string`、`run_id: string`。同步读取缓存，至多每秒 5 次，不操作设备。
+输入为 `session_id: string` 和 `run_id: string`，每秒最多查询 5 次。传统模式读取缓存，混合模式还会查询运行中 Worker 的交权状态。进度查询不发送设备输入。
 返回完整 Operation，另含顶层 `run_id` 和 `progress`：
 
 ```json
@@ -123,5 +121,4 @@ TaskChainError 与普通子任务错误分开处理，因为上游某些准备�
 5. `start_copilot(copilot_id, expected_snapshot_id, formation=false)` → 用 operation_id 查询进度。
 6. 运行返回后重新观察；在新 epoch 下调用 `pause_battle`，核对暂停，再 `disconnect_device`。
 
-完整演习证据见 `docs/validation/p3-copilot-scenario.json`；截图保存在本机 ignored artifacts 中。
-需要可恢复暂停、修订或接管时，使用支持 P5 的运行时和 `start_copilot(hybrid=true)`。见 [混合接口](p5-interface.md)。
+需要可恢复暂停、修订或接管时，使用支持 `hybrid_control_v1` 的运行时和 `start_copilot(hybrid=true)`。[混合控制接口](hybrid-control-interface.md) · [早期传统 Copilot 实机记录](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p3-copilot-scenario.json)

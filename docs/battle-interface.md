@@ -1,14 +1,10 @@
-# P4 持久上下文与观察接口
+# 战场观察与控制接口
 
-完整输入契约由 `input_schemas()` 展开 `src/maatactics/tool-input-schemas.json` 生成，
-通过 MCP `tools/list` 发现。当前共 21 个工具；保留 P3 原格式 Copilot 接口。
-业务层不依赖 MCP，设备输入仍由一个 Worker 串行执行。
+MCP `tools/list` 发布完整输入契约。`BattleUseCases` 处理关卡绑定、截图、状态读取和战斗控制，通过 `SessionCoordinator` 调度设备输入。单步战术动作由 MaaCore 后端编码后交给当前会话的 Worker。[工具 Schema](../src/maatactics/tool-input-schemas.json) · [战斗用例](../src/maatactics/battle_service.py) · [现行架构](architecture.md)
 
 ## 运行时与会话
 
-持久上下文和结构化观察使用战斗 ABI v1。执行设备输入另需支持输入安全接口的 `battle-v1`，见[运行时配置](usage.md#构建-p6-battle-v1)。
-配置中的 `runtime_root` 指向 DLL 目录，`resource_root` 指向外置 MAA 安装根目录；
-`expected_sha256` 必须匹配实际 DLL。模型、GUI 和游戏资源不随项目分发。
+持久上下文和结构化观察使用战斗 ABI v1。执行设备输入还需支持输入安全接口。使用 `battle-v1` 时，`runtime_root` 指向 DLL 目录，`resource_root` 指向本机生成的精简资源目录。配置的 DLL 和资源清单 SHA-256 必须与实际文件匹配。[运行时配置](usage.md#构建-battle-v1)
 
 `set_stage("main_01-07")` 绑定普通 1-7 并返回新 epoch。部署名、坐标、技能设置、
 镜头映射和计时由同一个原生上下文持有；每条独立 SingleStep 捕获绑定 revision。
@@ -120,4 +116,4 @@ Ready 自动操作固定关闭；少量样本命中不能证明跨皮肤、地�
 过期 Resource 返回 JSON-RPC -32002，data.code=RESOURCE_EXPIRED，客户端应保留动作终态。
 关闭会话元数据保留 5 分钟。`disconnect_device` 只接受 session_id，异步停止并销毁 Worker。
 
-使用 P5 运行时时可通过 [混合接口](p5-interface.md) 暂停作业、修订并恢复。精确过帧仍为 false。
+支持 `hybrid_control_v1` 的运行时可暂停、修订并恢复混合作业。`precise_frame_step` 当前为 `false`。[Copilot 混合控制接口](hybrid-control-interface.md)

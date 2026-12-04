@@ -49,7 +49,7 @@ def provenance(path: str, raw: bytes, *, wheel: bool) -> dict:
             "uv.lock",
             "upstream.lock.json",
             "configs/example.toml",
-            "docs/validation/p6-checks.json",
+            "docs/archive/validation/p6-checks.json",
             ".gitignore",
             ".gitattributes",
         }
@@ -57,7 +57,7 @@ def provenance(path: str, raw: bytes, *, wheel: bool) -> dict:
             relative.startswith(
                 ("src/maatactics/", "tests/", "tools/", "examples/", "native/maacore/", "docs/")
             )
-            and not relative.startswith("docs/validation/")
+            and not relative.startswith("docs/archive/validation/")
             and PurePosixPath(relative).suffix in SOURCE_SUFFIXES
             and not relative.endswith(".local.toml")
         )

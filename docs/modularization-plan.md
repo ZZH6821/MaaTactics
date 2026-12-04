@@ -1,10 +1,10 @@
 # 功能模块化重构计划
 
-本计划按 PR 分步实施。规划基线为 `main` 的 `93dd2d5`，各 PR 开工时以最新主分支为准。
+本文件保留功能模块化改造的计划和验收条件。规划基线为 `main` 的 `93dd2d5`，六个 PR 均已合入。当前模块职责见[现行架构](architecture.md)，实机复验与发布门槛见[开发路线图](roadmap.md#发布前验收)。
 
 ## 目标
 
-按当前功能组织 MaaTactics 的 Python 服务，使新增功能可以在明确的模块内实现和测试。用 `docs/architecture.md` 描述现行架构，用初期实施计划和 P0–P6 验收记录追溯设计决策和交付历史。十轮独立实机验证等发布门槛继续由路线图跟踪。[初期实施计划](implementation-plan.md) · [实施状态](implementation-status.md) · [开发路线图](roadmap.md)
+按当前功能组织 MaaTactics 的 Python 服务，使新增功能可以在明确的模块内实现和测试。初期设计决策和 P0–P6 交付证据见[早期开发档案](archive/README.md)。
 
 规划基线中的 `TacticsService.call()` 同时处理连接、观察、战斗、作业和名单，应用层也直接调用 MaaCore 的战术参数编码。下列拆分优先处理这些职责交叉，复用现有 Mock、MaaCore Worker 和回归测试。[应用服务](../src/maatactics/application.py) · [后端端口](../src/maatactics/ports.py)
 
@@ -19,7 +19,7 @@
 | 账号干员名单 | 按账号扫描、保存和离线读取 |
 | MCP 与后端适配 | MCP 处理工具、Resources 和协议响应。Mock 与 MaaCore 实现后端端口，MaaCore 负责参数编码、Worker、ABI 和资源校验。 |
 
-调用方向为 MCP → 应用用例 → 会话与操作协调及后端端口。单步动作、作业、唤醒和扫描共用同一会话的设备输入执行权。界面校验覆盖应用层前置检查、Worker 复核和原生输入保护。混合模式在同一原生执行上下文中移交控制权。[设备输入安全](usage.md#设备输入安全) · [混合控制接口](p5-interface.md)
+调用方向为 MCP → 应用用例 → 会话与操作协调及后端端口。单步动作、作业、唤醒和扫描共用同一会话的设备输入执行权。界面校验覆盖应用层前置检查、Worker 复核和原生输入保护。混合模式在同一原生执行上下文中移交控制权。[设备输入安全](usage.md#设备输入安全) · [混合控制接口](hybrid-control-interface.md)
 
 ## PR 顺序
 
@@ -79,4 +79,4 @@ uv run --locked ruff format --check src tests tools
 uv run --locked pytest -m 'not native and not device'
 ```
 
-改动触及原生调用、Worker 或输入时序时，按实际影响补充原生或实机验证，并记录运行时版本、场景和观察结果。实机验证沿用仓库的显式启用流程，优先覆盖改动涉及的演习与控制权路径。P2 发布稳定性仍按路线图单独验收。[实机配置](usage.md#windows-实机配置) · [P5 验收](p5-acceptance.md) · [发布前验收](roadmap.md#发布前验收)
+改动触及原生调用、Worker 或输入时序时，按实际影响补充原生或实机验证，并记录运行时版本、场景和观察结果。实机验证沿用仓库的显式启用流程，优先覆盖改动涉及的演习与控制权路径。发布稳定性按路线图单独验收。[实机配置](usage.md#windows-实机配置) · [混合控制复验](usage.md#混合控制实机复验) · [发布前验收](roadmap.md#发布前验收)

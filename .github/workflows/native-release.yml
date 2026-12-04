@@ -8,8 +8,8 @@ on:
       - '!.github/workflows/ci.yml'
       - '!knowledge/**'
       # Hatch includes docs/, with only this validation report in the sdist.
-      - '!docs/validation/**'
-      - 'docs/validation/p6-checks.json'
+      - '!docs/archive/validation/**'
+      - 'docs/archive/validation/p6-checks.json'
   pull_request:
     paths: *release_paths
   workflow_dispatch:

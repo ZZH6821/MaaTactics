@@ -17,9 +17,9 @@
 
 真实动作结束事件只记录引擎返回值，截图提供游戏效果证据。普通 1-7 演习验证了接管链路。多地图、非零镜头实景、精确过帧与 P2 十轮发布门槛仍单独跟踪，Agent Ready 自动执行继续关闭。
 
-- [实机验收原生事件与截图摘要](validation/p5-device-scenario.json)
-- [原生无设备演练](validation/p5-native-contract.json)
-- [补丁复现记录](validation/p5-patch-check.json)
-- [混合控制接口](p5-interface.md)
+- [实机验收原生事件与截图摘要](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p5-device-scenario.json)
+- [原生无设备演练](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p5-native-contract.json)
+- [补丁复现记录](https://github.com/ZZH6821/MaaTactics/blob/f9ae1547559df7a47dcb241a2eeffde978127c1a/docs/validation/p5-patch-check.json)
+- [混合控制接口](../hybrid-control-interface.md)
 
 原图和设备日志保存在 `artifacts/p5-device-verified` 与 `artifacts/p5-device-final`。手工复验通过 `tools/verify_hybrid_device.py`，执行前进入本机关卡的演习编队，并传 `--confirmed-exercise-formation`。普通 CI 不启动设备。

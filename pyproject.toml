@@ -31,10 +31,10 @@ include = [
     "/docs", "/README.md", "/LICENSE",
     "/THIRD_PARTY_NOTICES.md", "/pyproject.toml", "/uv.lock", "/upstream.lock.json",
 ]
-exclude = ["/docs/validation", "**/__pycache__", "**/*.pyc", "**/*.local.toml"]
+exclude = ["/docs/archive/validation", "**/__pycache__", "**/*.pyc", "**/*.local.toml"]
 
 [tool.hatch.build.targets.sdist.force-include]
-"docs/validation/p6-checks.json" = "docs/validation/p6-checks.json"
+"docs/archive/validation/p6-checks.json" = "docs/archive/validation/p6-checks.json"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

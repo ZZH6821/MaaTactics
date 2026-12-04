@@ -30,7 +30,7 @@
     "library_sha256": "eaa40992ac107d237fb3d5a3cb877699740d770d2a3eecfcd825f4c62e0ac2d4",
     "binary_source_commit": null,
     "source_attestation": "unverified",
-    "contract_probe": "docs/validation/p0-maacore-contract.json",
+    "contract_probe": "docs/archive/validation/p0-maacore-contract.json",
     "bundled": false
   }
 }

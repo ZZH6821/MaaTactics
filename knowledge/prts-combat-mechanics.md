@@ -210,7 +210,7 @@ AOE 对各目标逐个结算。我方攻击一般按相应索敌顺序，敌方 
 
 1. 固定关卡、难度、编队、运行时、资源版本和速度。用 `load_copilot` 检查解析，实测前核对战前画面。[Copilot 接口](../docs/copilot-interface.md) · [国服普通 1-7 样例](README.md#国服普通-1-7-样例)
 2. 以第一个偏离事件定位动作索引和前提。检查等待的是费用、击杀、冷却、计时、可部署还是其他状态。击杀数变化后，还要确认对应的是哪只敌人。游戏内代理的等待、随机与警告属于游戏机制，MaaTactics 执行条件以 Copilot 运行时为准。
-3. 混合作业可用 checkpoint 和画面定位尚未执行的动作，通过 `revise_copilot` 应用候选。单次改一处，例如只调接箭者部署顺序，或只改最后一击前的开技条件。比较部署、命中、击杀、开波和结算，并记基准与候选的复跑次数。原生回调与关卡结算各作为对应证据。[混合控制接口](../docs/p5-interface.md) · [作业试验记录](README.md#作业试验记录)
+3. 混合作业可用 checkpoint 和画面定位尚未执行的动作，通过 `revise_copilot` 应用候选。单次改一处，例如只调接箭者部署顺序，或只改最后一击前的开技条件。比较部署、命中、击杀、开波和结算，并记基准与候选的复跑次数。原生回调与关卡结算各作为对应证据。[混合控制接口](../docs/hybrid-control-interface.md) · [作业试验记录](README.md#作业试验记录)
 
 [revision]: https://prts.wiki/index.php?title=作战机制&oldid=455975
 [previous]: https://prts.wiki/index.php?title=作战机制&oldid=441625

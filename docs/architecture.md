@@ -39,7 +39,7 @@ MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战�
 - 名单扫描通过会话协调器检查会话、最新截图和输入执行权，并处理超时与取消。扫描用例在保存前确认会话未收到停止请求，保存成功后调用会话协调器清除当前关卡和截图，并在操作结果中返回更新的 `epoch`。 [扫描用例](../src/maatactics/roster_service.py)
 - `load_copilot` 通过后端端口校验作业，MaaCore 在独立进程中尝试入队。加载失败后仍可使用原会话。`start_copilot` 通过会话协调器预留输入执行权，重新取图确认演习编队后提交单份作业。运行结束或取消后使战斗上下文失效，进度随操作回执保留。 [Copilot 用例](../src/maatactics/copilot_service.py) · [隔离校验](../src/maatactics/backends/maacore/copilot_validation.py)
 - `pause_copilot` 等待同一 Worker 的原生安全点，确认游戏已暂停后由会话协调器交给 Agent。接管期间单步经 `hybrid_command()` 发往同一原生上下文，部署、技能或撤退要求游戏处于运行状态。修订由 Copilot 用例校验并提交给 Worker，确认原生修订号后保存为 Resource。 [Copilot 用例](../src/maatactics/copilot_service.py) · [原生命令补丁](../native/maacore/patches/0002-p5-hybrid-control.patch)
-- `resume_copilot` 核对检查点、计划修订号、动作序号、关卡和最新截图，再由会话协调器预留输入执行权。Copilot 用例重新采图，复核原生上下文并确认游戏达到运行状态，然后向同一 Worker 提交恢复。会话协调器在确认时将执行权交还仍在运行的作业。作业已结束时，迟到的确认只写入恢复操作回执。停止、断开或上下文失效时，会话协调器撤销执行权并通知 Copilot 使检查点失效。 [会话协调器](../src/maatactics/session_coordinator.py) · [混合控制接口](p5-interface.md)
+- `resume_copilot` 核对检查点、计划修订号、动作序号、关卡和最新截图，再由会话协调器预留输入执行权。Copilot 用例重新采图，复核原生上下文并确认游戏达到运行状态，然后向同一 Worker 提交恢复。会话协调器在确认时将执行权交还仍在运行的作业。作业已结束时，迟到的确认只写入恢复操作回执。停止、断开或上下文失效时，会话协调器撤销执行权并通知 Copilot 使检查点失效。 [会话协调器](../src/maatactics/session_coordinator.py) · [混合控制接口](hybrid-control-interface.md)
 - 设备操作超时、取消或失败时，会话协调器通常停止后端并使战斗上下文失效。冷连接或冷唤醒中断时，协调器先关闭后端，再释放执行权并记录操作终态，仍可查询故障会话和回执。`stop_operations` 和 `disconnect_device` 经过串行控制流程取消运行中的任务，也会等待已开始的操作清理。Worker 关闭输入接纳并调用 `AsstStop`，断开还会销毁句柄并退出 Worker。清理超时时父进程可终止 Worker。已发出的触控不可撤回，停止也无法代替游戏内暂停。 [会话清理](../src/maatactics/session_coordinator.py) · [Worker 停止与退出](../src/maatactics/backends/maacore/worker.py) · [父进程回收](../src/maatactics/backends/maacore/backend.py)
 
 ## 各层校验
@@ -52,12 +52,8 @@ MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战�
 
 截图与触控之间仍可能切屏。编队画面可能不显示关卡编号，名单扫描也无法独立认证当前账号。操作前需核对实际关卡和账号。 [设备输入安全](usage.md#设备输入安全)
 
-## 设计与验收记录
+## 开发记录与发布验收
 
-设计决策和阶段目标见 [初期实施计划](implementation-plan.md)，历史交付汇总见 [实施状态](implementation-status.md)。各阶段模块拆分及其依赖见 [功能模块化重构计划](modularization-plan.md)。
-
-- [P0 原生契约](validation/p0-maacore-contract.json) · [P1 Mock MCP 阶段记录](implementation-status.md) · [P1 对应的现行协议回归](../tests/test_mcp_protocol.py)
-- [P2 首次实机闭环](validation/p2-first-device-scenario.json) · [P3 传统 Copilot 实机](validation/p3-copilot-scenario.json)
-- [P4 持久上下文与观察](p4-acceptance.md) · [P5 混合控制](p5-acceptance.md) · [P6 精简运行时](p6-acceptance.md)
+初期设计决策、实施状态和 P0–P6 验收证据收录于[早期开发档案](archive/README.md)。后续功能模块拆分及其验收条件见[功能模块化重构记录](modularization-plan.md)，现行协议由 [stdio MCP 回归](../tests/test_mcp_protocol.py)覆盖。
 
 发布前仍需完成至少十轮独立实机场景和异常场景验证。当前门槛及后续证据要求见 [路线图发布前验收](roadmap.md#发布前验收)。

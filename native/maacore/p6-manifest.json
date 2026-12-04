@@ -8,7 +8,7 @@
   "clang_format": "23.1.1",
   "build_configuration": "Release",
   "verification": "Windows x64 Release clean build, ABI and device regression passed",
-  "verification_report": "docs/validation/p6-checks.json",
+  "verification_report": "docs/archive/validation/p6-checks.json",
   "hybrid_abi_version": 1,
   "core_profile": "battle-v1",
   "required_patches": {

@@ -37,7 +37,7 @@ Copy-Item configs/example.toml configs/mumu.local.toml
 | 运行时 | 用途 | 配置 |
 | --- | --- | --- |
 | 完整 MAA | 连接、截图、游戏唤醒、账号干员识别和离线作业校验。 | `runtime_root` 指向包含 `MaaCore.dll` 和 `resource/` 的 MAA 安装目录。`expected_sha256` 取下方探针报告。 |
-| P6 `battle-v1` | 战斗控制、结构化观察、演习 Copilot 和混合接管。战斗输入要求 `runtime_fingerprint.input_guard_version=1`。 | 构建 `v6.22.0-maatactics-p6.1` 或支持同一安全接口的战斗 DLL，并配置 DLL 和资源清单的 SHA-256。 |
+| `battle-v1` 精简运行时 | 战斗控制、结构化观察、演习 Copilot 和混合接管。战斗输入要求 `runtime_fingerprint.input_guard_version=1`。 | 构建 `v6.22.0-maatactics-p6.1` 或支持同一安全接口的战斗 DLL，并配置 DLL 和资源清单的 SHA-256。 |
 
 ### 使用完整 MAA
 
@@ -64,7 +64,7 @@ uv run --locked python tools/capture_device.py `
 
 如选用带完整 MAA 唤醒配置的 `battle-v1`，预检校验已有的战斗 DLL 与资源清单指纹，仅为该完整唤醒运行时生成新的核心库指纹。成功预检与只读取图提供了兼容和接入证据，按[实机测试指引](device-testing.md#按改动选择测试)选择并记录后续场景。
 
-### 构建 P6 `battle-v1`
+### 构建 `battle-v1`
 
 Windows x64 实测工具链为 Visual Studio 2026 C++ 和 CMake 4.4.5。构建脚本会从固定 MaaCore 提交导出源码，应用战斗和输入安全补丁并校验 MaaUtils 和 MaaDeps。下列命令在源码目录执行，构建和缓存都位于 Git 忽略的 `build/`。
 
@@ -81,9 +81,11 @@ uv run --locked python tools/prepare_battle_resources.py `
 
 在本机配置中设置以下字段。构建和资源准备的输出目录须是新目录。
 
-- `runtime_root` 指向 `build/battle-core/stage` 的绝对路径。
+- `runtime_root` 指向 `build/battle-core/stage` 的绝对路径。运行其中的 Release DLL 需要对应的 Microsoft Visual C++ x64 运行库。
 - `expected_sha256` 取 `build/battle-core/native-build.json` 的 `library.sha256`。
-- `resource_root` 和 `expected_resource_sha256` 取资源准备工具的输出。精简配方锁定已验收的 MAA 国服资源，若输入摘要发生变化，先使用完整 MAA 方案验证设备连接。资源兼容与迁移见 [P6 构建和验收](p6-acceptance.md)。
+- `resource_root` 和 `expected_resource_sha256` 取资源准备工具的输出。[资源配方](../native/maacore/battle-resources.lock.json)锁定已验收的 MAA 国服资源。若输入摘要发生变化，先使用完整 MAA 方案验证设备连接。
+
+完整 MAA 使用完整资源，精简运行时使用 `battle-v1` 资源。混用时返回 `RESOURCE_UNVERIFIED`。精简模式检查资源清单及各文件的大小和 SHA-256。更新时生成新目录，配置对应的 DLL 和资源清单摘要，关闭旧会话后重连。保留旧目录和对应配置可用于回滚。
 
 按名称部署依赖干员头像识别。可将同一套资源下、与当前皮肤匹配的 MaaCore 头像缓存放到配置的 `data_root/cache/avatars/`。`battle-v1` 会把该目录复制到每个新 Worker 的独立用户目录。
 
@@ -138,7 +140,7 @@ emulator_args = ['control', '-v', '0', 'launch']
 
 头像、技能就绪和暂停识别受画面条件影响。暂停状态未知时，服务会拒绝切换。自动释放 Ready 技能和精确过帧的验证进度见 [开发路线图](roadmap.md)。
 
-通过 `load_copilot` 校验作业后，手动进入匹配的演习编队，用 `start_copilot` 执行，用 `get_copilot_progress` 查询进度。混合模式使用 `start_copilot(hybrid=true)`，通过 `pause_copilot`、`revise_copilot` 和 `resume_copilot` 接管、修订和交还作业。详细契约见 [Copilot 接口](copilot-interface.md)、[战场观察和控制接口](p4-interface.md) 和 [混合控制接口](p5-interface.md)。
+通过 `load_copilot` 校验作业后，手动进入匹配的演习编队，用 `start_copilot` 执行，用 `get_copilot_progress` 查询进度。混合模式使用 `start_copilot(hybrid=true)`，通过 `pause_copilot`、`revise_copilot` 和 `resume_copilot` 接管、修订和交还作业。详细契约见 [Copilot 接口](copilot-interface.md)、[战场观察与控制接口](battle-interface.md)和 [Copilot 混合控制接口](hybrid-control-interface.md)。
 
 ### 设备输入安全
 
@@ -157,7 +159,7 @@ emulator_args = ['control', '-v', '0', 'launch']
 
 1. 通过 `connect_device` 连接。回到游戏首页后，用 `get_screenshot` 获取最新截图。MaaCore 会识别首页、进入未筛选的干员列表，并在每次翻页前重新匹配列表标志。
 2. 用同一会话的 `session_id`、`epoch`、新的 `request_id` 和 5 秒内的 `expected_snapshot_id` 调用 `scan_operator_roster`。用 `get_operation` 等待完成。扫描会翻页并独占设备输入，默认超时 5 分钟。可用 `cancel_operation` 取消。
-3. 用 `get_operator_roster(account_key="main")` 离线读取。UTF-8 JSON 保存在 `data_root/rosters/account-main.json`，包含账号别名、扫描时间、来源、MaaCore 版本以及 `operators`。每个条目包含 `id`、`name`、`rarity`（星级）、`elite`（精英阶段）、`level`（等级）和 `potential`（潜能）。P6 配置可通过同一 `data_root` 读取快照。
+3. 用 `get_operator_roster(account_key="main")` 离线读取。UTF-8 JSON 保存在 `data_root/rosters/account-main.json`，包含账号别名、扫描时间、来源、MaaCore 版本以及 `operators`。每个条目包含 `id`、`name`、`rarity`（星级）、`elite`（精英阶段）、`level`（等级）和 `potential`（潜能）。使用 `battle-v1` 的服务可通过同一 `data_root` 读取快照。
 
 每次成功扫描更新该账号最近一份快照。识别或保存失败、取消、超时时保留上一份。如果扫描结果缺少已保存的干员，操作返回 `ROSTER_INCOMPLETE` 并保留旧快照，请回到首页重扫。扫描结束后使用新的 `epoch` 重新观察，战术操作需要重新绑定关卡。字段取自 MaaCore 的截图识别，可能有漏项或误识别，等级 OCR 失败时上游可能回填 1。
 
@@ -181,4 +183,4 @@ uv run --locked python tools/verify_hybrid_device.py `
   --output $runDir --confirmed-exercise-formation
 ```
 
-脚本在演习前及清理后读取包信息，记录战术引用帧的年龄、动作终态、停止和断开回执。包信息变化时，保留本轮证据供排查。脚本成功后仍需核对关键截图、原生日志中的停止后输入和 Worker 退出情况，再将本轮计入实机结果。[游戏客户端更新后的复验](device-testing.md#游戏客户端更新后的复验) · [P5 实机验收记录](p5-acceptance.md)
+脚本在演习前及清理后读取包信息，记录战术引用帧的年龄、动作终态、停止和断开回执。包信息变化时，保留本轮证据供排查。脚本成功后仍需核对关键截图、原生日志中的停止后输入和 Worker 退出情况，再将本轮计入实机结果。[游戏客户端更新后的复验](device-testing.md#游戏客户端更新后的复验) · [P5 实机验收档案](archive/p5-acceptance.md)
