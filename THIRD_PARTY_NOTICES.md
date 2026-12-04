@@ -14,7 +14,7 @@ inside that file. It remains covered by AGPL-3.0-only; it is used to reject acti
 that the upstream parser would otherwise silently skip. The mapping is packaged
 with the source attribution and this notice.
 
-MCP Python SDK (MIT), jsonschema (MIT), Pillow 12.3 (MIT-CMU), and their transitive
+MCP Python SDK (MIT), jsonschema (MIT), Pillow 13.0 (MIT-CMU), and their transitive
 dependencies retain their own licenses. uv.lock records exact distributions.
 Distribution of a combined bundle requires collecting the licenses of the actual
 files shipped, including MaaCore dependencies and any separately licensed assets.
