@@ -2,16 +2,7 @@ name: Battle runtime and source distribution
 on:
   push:
     branches: [main]
-    paths: &release_paths
-      - '**'
-      - '!AGENTS.md'
-      - '!.github/workflows/ci.yml'
-      - '!knowledge/**'
-      # Hatch includes docs/, with only this validation report in the sdist.
-      - '!docs/archive/validation/**'
-      - 'docs/archive/validation/p6-checks.json'
   pull_request:
-    paths: *release_paths
   workflow_dispatch:
 
 permissions:
@@ -23,12 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       native: ${{ steps.native.outputs.changed }}
+      distributions: ${{ steps.distributions.outputs.changed }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 2
           persist-credentials: false
-      - id: native
+      - id: base
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event.before }}
@@ -39,7 +31,12 @@ jobs:
           elif ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$BASE" || true
           fi
+          echo "sha=$BASE" >> "$GITHUB_OUTPUT"
 
+      - id: native
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
           # Only skip when Git confirms that every native input is unchanged.
           changed=true
           if git diff --quiet "$BASE" HEAD -- \
@@ -50,9 +47,24 @@ jobs:
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
+      - id: distributions
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          # Keep checks visible on every PR. Hatch includes only p6-checks.json
+          # from the validation reports, even though it also includes other docs.
+          changed=true
+          if git diff --quiet "$BASE" HEAD -- . \
+            ':(exclude)AGENTS.md' ':(exclude).github/workflows/ci.yml' \
+            ':(exclude)knowledge/' ':(exclude)docs/archive/validation/' &&
+            git diff --quiet "$BASE" HEAD -- docs/archive/validation/p6-checks.json; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
   native:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.native == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -80,6 +92,8 @@ jobs:
           if-no-files-found: error
 
   distributions:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.distributions == 'true') }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
