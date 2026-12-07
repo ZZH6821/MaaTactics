@@ -34,6 +34,7 @@ jobs:
           echo "sha=$BASE" >> "$GITHUB_OUTPUT"
 
       - id: native
+        if: github.event_name == 'pull_request'
         env:
           BASE: ${{ steps.base.outputs.sha }}
         run: |
