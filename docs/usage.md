@@ -36,7 +36,7 @@ Copy-Item configs/example.toml configs/mumu.local.toml
 
 | 运行时 | 用途 | 配置 |
 | --- | --- | --- |
-| 完整 MAA | 连接、截图、游戏唤醒、账号干员识别和离线作业校验。 | `runtime_root` 指向包含 `MaaCore.dll` 和 `resource/` 的 MAA 安装目录。`expected_sha256` 取下方探针报告。 |
+| 完整 MAA | 连接、截图、游戏唤醒和离线作业校验。 | `runtime_root` 指向包含 `MaaCore.dll` 和 `resource/` 的 MAA 安装目录。`expected_sha256` 取下方探针报告。 |
 | `battle-v1` 精简运行时 | 战斗控制、结构化观察、演习 Copilot 和混合接管。战斗输入要求 `runtime_fingerprint.input_guard_version=1`。 | 构建 `v6.22.0-maatactics-p6.1` 或支持同一安全接口的战斗 DLL，并配置 DLL 和资源清单的 SHA-256。 |
 
 ### 使用完整 MAA
@@ -49,7 +49,7 @@ uv run --locked maatactics-probe --runtime-root 'C:\path\to\MAA' --output-dir ar
 
 #### 升级后准备实机测试
 
-完整 MAA 升级后，用已有本机配置生成本轮测试配置。命令在独立进程中加载当前安装并只验证任务入队，按配置补查启动渠道和名单输入守卫。指定一个新目录存放配置、探针和预检报告。
+完整 MAA 升级后，用已有本机配置生成本轮测试配置。命令在独立进程中加载当前安装，只验证任务入队，并按配置补查启动渠道。指定一个新目录存放配置、探针和预检报告。
 
 ```powershell
 $runDir = 'artifacts/full-maa-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -60,7 +60,7 @@ uv run --locked python tools/capture_device.py `
   --output "$runDir/capture.png"
 ```
 
-后续 MCP 调用使用同一份生成的 `device.local.toml`。生成配置沿用原配置的 `data_root`，名单测试应使用测试账号别名和测试数据目录。每份 `preflight.json` 记录 MaaCore 版本、核心库、同目录原生库和资源的指纹。可通过 `--previous-report <上一次的 preflight.json>` 比较设备运行时与独立唤醒运行时。预检失败时查看输出目录中的探针报告；安装在测试期间更新时，先结束旧会话，再为新安装生成新配置。
+后续 MCP 调用使用同一份生成的 `device.local.toml`。生成配置沿用原配置的 `data_root`。每份 `preflight.json` 记录 MaaCore 版本、核心库、同目录原生库和资源的指纹。可通过 `--previous-report <上一次的 preflight.json>` 比较设备运行时与独立唤醒运行时。预检失败时查看输出目录中的探针报告；安装在测试期间更新时，先结束旧会话，再为新安装生成新配置。
 
 如选用带完整 MAA 唤醒配置的 `battle-v1`，预检校验已有的战斗 DLL 与资源清单指纹，仅为该完整唤醒运行时生成新的核心库指纹。成功预检与只读取图提供了兼容和接入证据，按[实机测试指引](device-testing.md#按改动选择测试)选择并记录后续场景。
 
@@ -122,7 +122,7 @@ emulator_args = ['control', '-v', '0', 'launch']
 ```
 
 - `emulator_path` 和 `emulator_args` 用于设备离线时启动模拟器。示例选择 MuMu 12 的第 0 个实例，实例编号和设备配置中的 ADB 地址须对应。设备已运行时可以省略这两项。
-- `start_game_enabled` 默认为 `true`，允许通过 ADB 打开已确认停止的客户端。设为 `false` 时，要求客户端已在首页。已运行但首页识别失败会返回 `STARTUP_PRECONDITION`，可手动回到首页后重试。可用 `account_name` 指定 MAA 已保存的登录账号，省略时沿用当前账号。`roster_account` 应对应该账号。
+- `start_game_enabled` 默认为 `true`，允许通过 ADB 打开已确认停止的客户端。设为 `false` 时，要求客户端已在首页。已运行但首页识别失败会返回 `STARTUP_PRECONDITION`，可手动回到首页后重试。可用 `account_name` 指定 MAA 已保存的登录账号，省略时沿用当前账号。
 - 设备使用 `battle-v1` 时，在启动配置中额外设置 `runtime_root` 和 `expected_sha256`，分别指向完整 MAA 安装目录和该安装的探针报告中的 `library_sha256`。唤醒使用单独的完整 MaaCore 进程，后续操作沿用设备配置里的 `battle-v1` 会话。设备使用完整 MaaCore 时，可以复用现有运行时。
 
 调用 `start_game`，传入 `device_profile` 和唯一的 `request_id`。工具会在需要时启动模拟器、等待 Android 就绪、执行 MAA `StartUp` 并识别游戏首页。用回执中的 `session_id` 和 `operation_id` 调用 `get_operation`。完成回执中的 `home_verified=true` 表示已识别首页，`result.epoch` 可用于后续截图或绑定关卡。已有同配置的空闲会话会被复用，并清除之前的战斗上下文。默认超时 5 分钟，可用 `timeout_ms` 覆盖，或用 `cancel_operation` 停止此次唤醒。
@@ -148,20 +148,21 @@ emulator_args = ['control', '-v', '0', 'launch']
 | --- | --- |
 | 黑屏、弹窗、错页或类似暂停图标 | 战斗操作要求原生 HUD 证据，暂停还核对播放或暂停图标。识别冲突或取图失败时拒绝输入。进入演习要求蓝色演习按钮模板和编队标志，原生点击前再次核对。 |
 | 普通出击、补理智、自动修改编队 | 自动开战只允许演习。Copilot 禁用自动编队、补理智、循环、任意坐标点击和滑动，也拒绝越界动作和伪造位置的作业。演习仍可产生游戏内消耗。 |
-| 错关卡或错账号 | 执行前核对作业关卡与地图绑定及坐标范围。编队截屏可能不显示关卡编号，当前账号也未从干员扫描独立认证，因此调度前仍需人工核对关卡及设备配置中的账号。唤醒只启动所配置的客户端，运行中的客户端需先识别到首页。 |
-| 干员扫描时切换界面 | 每次翻页前核对列表标志，保存前再次确认。守卫无法加载或扫描结束时列表已丢失会拒绝保存。 |
+| 错关卡或错账号 | 执行前核对游戏账号、作业关卡与地图绑定及坐标范围。编队截图可能不显示关卡编号。唤醒只启动所配置的客户端，运行中的客户端需先识别到首页。 |
 | 切屏、并发、超时或取消 | 快照和会话版本校验、设备输入互斥、混合检查点和 Worker 内复核缩短误操作窗口。截图与触控间仍可能发生切屏。停止或断开会阻止后续输入并使上下文失效，已经发出的触控无法撤回。 |
 | 运行时或测试工具绕过保障 | 战斗输入要求支持输入安全接口的固定哈希运行时及资源清单。缺少支持时返回 `INPUT_GUARD_UNAVAILABLE`。实机准备脚本只采集屏幕，由操作者手动准备游戏。 |
 
-## 账号干员识别
+## 导入干员练度
 
-在完整 MAA 设备配置中设置 `roster_account = 'main'`。这是本地账号别名，以小写字母或数字开头，之后可用小写字母、数字、下划线和连字符，最多 64 个字符。切换游戏账号时使用相应别名的设备配置。
+在 MAA 工具箱把干员列表导出为 JSON，默认文件名为 `Arknights_OperBox_Export.json`。在 MaaTactics 仓库根目录运行导入命令，使用与 MCP 服务相同的本机 TOML 配置。导入无需连接设备。
 
-1. 通过 `connect_device` 连接。回到游戏首页后，用 `get_screenshot` 获取最新截图。MaaCore 会识别首页、进入未筛选的干员列表，并在每次翻页前重新匹配列表标志。
-2. 用同一会话的 `session_id`、`epoch`、新的 `request_id` 和 5 秒内的 `expected_snapshot_id` 调用 `scan_operator_roster`。用 `get_operation` 等待完成。扫描会翻页并独占设备输入，默认超时 5 分钟。可用 `cancel_operation` 取消。
-3. 用 `get_operator_roster(account_key="main")` 离线读取。UTF-8 JSON 保存在 `data_root/rosters/account-main.json`，包含账号别名、扫描时间、来源、MaaCore 版本以及 `operators`。每个条目包含 `id`、`name`、`rarity`（星级）、`elite`（精英阶段）、`level`（等级）和 `potential`（潜能）。使用 `battle-v1` 的服务可通过同一 `data_root` 读取快照。
+```powershell
+uv run --locked maatactics-import-roster --config configs/mumu.local.toml --account-key main Arknights_OperBox_Export.json
+```
 
-每次成功扫描更新该账号最近一份快照。识别或保存失败、取消、超时时保留上一份。如果扫描结果缺少已保存的干员，操作返回 `ROSTER_INCOMPLETE` 并保留旧快照，请回到首页重扫。扫描结束后使用新的 `epoch` 重新观察，战术操作需要重新绑定关卡。字段取自 MaaCore 的截图识别，可能有漏项或误识别，等级 OCR 失败时上游可能回填 1。
+`--account-key` 指定本地账号别名，格式为 `[a-z0-9][a-z0-9_-]{0,63}`。导入仅保存已持有干员的 ID、名称、星级、精英阶段、等级和潜能。若新名单缺少该账号已有干员，导入返回 `ROSTER_INCOMPLETE` 并保留旧文件。核对账号和导出内容后，可加 `--replace` 显式覆盖。校验或保存失败时保留上一份快照。
+
+用 MCP 的 `get_operator_roster(account_key="main")` 离线读取。快照以 UTF-8 JSON 保存在 `data_root/rosters/account-main.json`。新快照记录导入时间和来源，旧扫描快照可直接读取。
 
 ## 本地测试
 

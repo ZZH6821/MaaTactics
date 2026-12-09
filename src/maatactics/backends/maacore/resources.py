@@ -6,35 +6,6 @@ from pathlib import Path, PurePosixPath
 
 PROFILE = "battle-v1"
 MARKER = "maatactics-profile.json"
-ROSTER_GUARD_TASK = "MaaTacticsRosterInputGuard"
-
-
-def write_roster_guard(user_dir: Path) -> Path:
-    overlay = user_dir / "roster-guard"
-    tasks = overlay / "resource" / "tasks"
-    tasks.mkdir(parents=True)
-    (tasks / "roster-guard.json").write_text(
-        json.dumps(
-            {
-                ROSTER_GUARD_TASK: {"algorithm": "JustReturn", "action": "Stop"},
-                "OperBoxBegin": {"next": ["OperBoxRoleTab"]},
-                # Upstream queues the swipe before analyzing the current page.
-                # Make the swipe itself require a positive list marker.
-                "OperBoxSlowlySwipeToTheRight": {
-                    "baseTask": "OperBoxRoleTab",
-                    "template": "BattleQuickFormationExpandRole.png",
-                    "action": "Swipe",
-                    "specificRect": [1090, 350, 20, 20],
-                    "rectMove": [100, 350, 20, 20],
-                    "postDelay": 200,
-                    "specialParams": [200, 0, 37, 1],
-                    "next": [],
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    return overlay
 
 
 def file_info(path: Path) -> dict:

@@ -41,9 +41,7 @@ def runtime_files_sha256(runtime: Path) -> str:
     return files_sha256(runtime, libraries)
 
 
-def probe_full(
-    profile: dict, output: Path, *, client_type: str | None = None, guard_roster: bool = False
-) -> dict:
+def probe_full(profile: dict, output: Path, *, client_type: str | None = None) -> dict:
     runtime = Path(profile["runtime_root"]).resolve(strict=True)
     resources = Path(profile.get("resource_root") or runtime).resolve(strict=True)
     resource_dir = resources / "resource"
@@ -71,8 +69,6 @@ def probe_full(
     ]
     if client_type:
         command.extend(["--client-type", client_type])
-    if guard_roster:
-        command.append("--guard-roster")
     result = subprocess.run(command, capture_output=True, timeout=70)
     report_path = output / "report.json"
     if result.returncode != 0 or not report_path.is_file():
@@ -96,7 +92,6 @@ def probe_full(
         "runtime_root": str(runtime),
         "resource_root": str(resources),
         "client_type": client_type,
-        "roster_guard_checked": guard_roster,
         "probe_report": report_path.relative_to(output.parent).as_posix(),
     }
 
@@ -154,7 +149,6 @@ def prepare(
             profile,
             output / "device-probe",
             client_type=startup.get("client_type") if "runtime_root" not in startup else None,
-            guard_roster=bool(profile.get("roster_account")),
         )
         profile["expected_sha256"] = runtimes["device"]["library_sha256"]
     if "runtime_root" in startup:

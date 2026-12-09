@@ -14,13 +14,10 @@ class DeviceUseCases:
         coordinator: SessionCoordinator,
         backend_factory: Callable[[], BattleBackend],
         profiles: dict[str, dict[str, Any]],
-        *,
-        roster_enabled: bool,
     ):
         self.coordinator = coordinator
         self.backend_factory = backend_factory
         self.profiles = profiles
-        self.roster_enabled = roster_enabled
 
     def connect_or_start(self, kind: str, args: dict) -> dict:
         profile_name = args["device_profile"]
@@ -37,11 +34,7 @@ class DeviceUseCases:
 
         if session is None or session.status == "closed":
             opening = True
-            session = coordinator.open_session(
-                profile_name,
-                self.backend_factory(),
-                roster_account=profile.get("roster_account") if self.roster_enabled else None,
-            )
+            session = coordinator.open_session(profile_name, self.backend_factory())
         else:
             opening = False
             if not startup or session.device_profile != profile_name:
