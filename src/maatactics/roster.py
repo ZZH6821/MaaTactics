@@ -1,4 +1,4 @@
-"""Account roster snapshots from MaaCore's OperBox recognition."""
+"""Local account roster imports and snapshots."""
 
 import json
 import os
@@ -11,6 +11,8 @@ from maatactics.domain import TacticsError, utc_now
 
 ACCOUNT_KEY_PATTERN = r"[a-z0-9][a-z0-9_-]{0,63}"
 MAX_SNAPSHOT_BYTES = 1024 * 1024
+MAX_OPERATORS = 4096
+IMPORT_SOURCE = "maa_oper_box_import"
 
 
 def valid_account_key(value: object) -> bool:
@@ -18,10 +20,8 @@ def valid_account_key(value: object) -> bool:
 
 
 def normalize_operators(rows: object) -> list[dict]:
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 4096:
-        raise TacticsError(
-            "ROSTER_DATA_INVALID", "Expected a nonempty list of recognized operators"
-        )
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_OPERATORS:
+        raise TacticsError("ROSTER_DATA_INVALID", "Expected a nonempty list of owned operators")
     operators: dict[str, dict] = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -57,37 +57,83 @@ class RosterStore:
             raise TacticsError("INVALID_ARGUMENT", "Invalid roster account key")
         return self.directory / f"account-{account_key}.json"
 
-    def save(self, account_key: str, runtime_version: str, operators: list[dict]) -> dict:
+    def import_file(self, account_key: str, source: Path, *, replace: bool = False) -> dict:
         path = self._path(account_key)
+        try:
+            with source.open("rb") as stream:
+                encoded = stream.read(MAX_SNAPSHOT_BYTES + 1)
+            if len(encoded) > MAX_SNAPSHOT_BYTES:
+                raise ValueError("Roster export exceeds 1 MiB")
+            rows = json.loads(encoded.decode("utf-8-sig"))
+        except OSError as error:
+            raise TacticsError(
+                "ROSTER_STORAGE_ERROR", "Could not read the roster export"
+            ) from error
+        except (ValueError, RecursionError) as error:
+            raise TacticsError("ROSTER_DATA_INVALID", "Invalid MAA roster export JSON") from error
+        if (
+            not isinstance(rows, list)
+            or len(rows) > MAX_OPERATORS
+            or any(not isinstance(row, dict) or type(row.get("own")) is not bool for row in rows)
+        ):
+            raise TacticsError("ROSTER_DATA_INVALID", "Expected a MAA toolbox roster export")
+
         snapshot = {
             "schema_version": "1.0",
             "account_key": account_key,
-            "scanned_at": utc_now(),
-            "source": "maacore_oper_box",
-            "runtime_version": runtime_version,
-            "operators": normalize_operators(operators),
+            "imported_at": utc_now(),
+            "source": IMPORT_SOURCE,
+            "operators": normalize_operators([row for row in rows if row["own"]]),
         }
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            # Keep the lock file in place so concurrent imports always lock the same file.
+            with path.with_suffix(".lock").open("a+b") as lock:
+                lock.seek(0)
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as error:
+                    raise TacticsError(
+                        "ROSTER_BUSY", "Could not lock this account roster"
+                    ) from error
+                if not replace:
+                    self._check_replacement(account_key, snapshot["operators"])
+                self._write(path, snapshot)
+        except OSError as error:
+            raise TacticsError(
+                "ROSTER_STORAGE_ERROR", "Could not save the roster snapshot"
+            ) from error
+        return snapshot
+
+    def _check_replacement(self, account_key: str, operators: list[dict]) -> None:
         try:
             previous = self.load(account_key)
         except TacticsError as error:
-            if error.code not in {"ROSTER_NOT_FOUND", "ROSTER_DATA_INVALID"}:
+            if error.code != "ROSTER_NOT_FOUND":
                 raise
-        else:
-            observed_ids = {operator["id"] for operator in snapshot["operators"]}
-            missing = sum(operator["id"] not in observed_ids for operator in previous["operators"])
-            if missing:
-                raise TacticsError(
-                    "ROSTER_INCOMPLETE",
-                    "Scan missed previously saved operators. Return to the game home screen and rescan",
-                    effect_may_have_occurred=True,
-                    details={"missing_operator_count": missing},
-                )
+            return
+        imported_ids = {operator["id"] for operator in operators}
+        missing = sum(operator["id"] not in imported_ids for operator in previous["operators"])
+        if missing:
+            raise TacticsError(
+                "ROSTER_INCOMPLETE",
+                f"Import omits {missing} saved operator(s). Use --replace to overwrite the roster",
+                details={"missing_operator_count": missing},
+            )
+
+    def _write(self, path: Path, snapshot: dict) -> None:
         temporary = None
         try:
             encoded = (json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             if len(encoded) > MAX_SNAPSHOT_BYTES:
                 raise TacticsError("ROSTER_DATA_INVALID", "Roster snapshot exceeds 1 MiB")
-            self.directory.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
                 dir=self.directory, suffix=".tmp", delete=False
             ) as out:
@@ -98,13 +144,11 @@ class RosterStore:
             raise TacticsError(
                 "ROSTER_STORAGE_ERROR",
                 "Could not save the roster snapshot",
-                effect_may_have_occurred=True,
             ) from error
         finally:
             if temporary is not None:
                 with suppress(OSError):
                     temporary.unlink(missing_ok=True)
-        return snapshot
 
     def load(self, account_key: str) -> dict:
         path = self._path(account_key)
@@ -126,11 +170,17 @@ class RosterStore:
             not isinstance(snapshot, dict)
             or snapshot.get("schema_version") != "1.0"
             or snapshot.get("account_key") != account_key
-            or snapshot.get("source") != "maacore_oper_box"
-            or any(
-                not isinstance(snapshot.get(field), str) or not snapshot[field]
-                for field in ("scanned_at", "runtime_version")
-            )
+        ):
+            raise TacticsError("ROSTER_DATA_INVALID", "Invalid saved roster metadata")
+        source = snapshot.get("source")
+        if source == IMPORT_SOURCE:
+            metadata = ("imported_at",)
+        elif source == "maacore_oper_box":
+            metadata = ("scanned_at", "runtime_version")
+        else:
+            raise TacticsError("ROSTER_DATA_INVALID", "Invalid saved roster source")
+        if any(
+            not isinstance(snapshot.get(field), str) or not snapshot[field] for field in metadata
         ):
             raise TacticsError("ROSTER_DATA_INVALID", "Invalid saved roster metadata")
         snapshot["operators"] = normalize_operators(snapshot.get("operators"))

@@ -407,22 +407,6 @@
       ],
       "additionalProperties": false
     },
-    "scan_operator_roster": {
-      "allOf": [
-        {
-          "$ref": "#/$defs/action"
-        }
-      ],
-      "properties": {
-        "timeout_ms": {
-          "type": "integer",
-          "minimum": 1000,
-          "maximum": 900000,
-          "default": 300000
-        }
-      },
-      "unevaluatedProperties": false
-    },
     "get_operator_roster": {
       "type": "object",
       "properties": {

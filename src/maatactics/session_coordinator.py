@@ -22,7 +22,6 @@ MAY_INPUT = (
     | HYBRID_HANDOFF
     | {
         "start_copilot",
-        "scan_operator_roster",
         "start_game",
     }
 )
@@ -63,10 +62,8 @@ class SessionCoordinator:
         if self._closing:
             raise TacticsError("SESSION_INVALID", "Service is shutting down")
 
-    def open_session(
-        self, profile: str, backend: BattleBackend, *, roster_account: str | None
-    ) -> Session:
-        session = Session(profile, roster_account=roster_account)
+    def open_session(self, profile: str, backend: BattleBackend) -> Session:
+        session = Session(profile)
         self.sessions[session.session_id] = session
         self.backends[session.session_id] = backend
         self.current_session_id = session.session_id

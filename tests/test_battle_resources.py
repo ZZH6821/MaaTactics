@@ -167,34 +167,3 @@ def test_native_input_guard_recognizes_exercise_without_admitting_normal_formati
         assert observe(frame)["verified_battle_hud"] is False
     finally:
         api.close()
-
-
-@pytest.mark.native
-def test_full_runtime_loads_the_roster_input_guard_without_device(tmp_path):
-    runtime = os.getenv("MAATACTICS_NATIVE_RUNTIME")
-    if not runtime:
-        pytest.skip("Provide a full MaaCore runtime")
-    code = """
-import sys
-from pathlib import Path
-
-from maatactics.backends.maacore.abi import MaaCoreABI
-
-runtime, user = map(Path, sys.argv[1:])
-api = MaaCoreABI(runtime)
-try:
-    api.initialize(user, guard_roster=True)
-    assert api.roster_input_guard and not api.lib.AsstConnected(api.handle)
-    assert api.append('Custom', {'task_names': ['OperBoxBegin', 'OperBoxSlowlySwipeToTheRight']}) > 0
-finally:
-    api.close()
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", code, runtime, str(tmp_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr

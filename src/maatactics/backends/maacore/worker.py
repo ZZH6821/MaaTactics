@@ -11,7 +11,6 @@ from pathlib import Path
 
 from maatactics.domain import TacticsError
 from maatactics.observers.pause import observe_pause
-from maatactics.roster import normalize_operators
 
 from .abi import MaaCoreABI
 from .copilot_validation import copilot_params
@@ -58,7 +57,6 @@ class NativeDriver:
             user_dir,
             expected_resource_sha256=resource_pin,
             startup_client_type=profile.get("startup_client_type"),
-            guard_roster=bool(profile.get("roster_account")),
         )
         for key, value in ((2, profile.get("touch_mode", "maatouch")), (5, "0"), (3, "0")):
             if not self.api.lib.AsstSetInstanceOption(self.api.handle, key, value.encode()):
@@ -104,7 +102,6 @@ class NativeDriver:
             "hybrid_abi_version": self.api.hybrid_abi_version,
             "input_guard_version": self.api.input_guard_version,
             "resource_profile": getattr(self.api, "resource_profile", "full"),
-            "operator_roster_scan": self.api.roster_input_guard,
             "resource_manifest_sha256": getattr(self.api, "resource_manifest_sha256", None),
             "battle_features": self.api.battle_context().get("features", [])
             if self.api.battle_abi_version
@@ -230,9 +227,7 @@ class NativeDriver:
         if self.api.resource_profile != "full":
             raise TacticsError("CAPABILITY_UNSUPPORTED", "StartUp requires a full MaaCore runtime")
         if params["require_home"]:
-            self._require_screen(
-                "Home",
-                "Home",
+            self._require_home(
                 "The running client must be on its home screen before startup",
                 error_code="STARTUP_PRECONDITION",
             )
@@ -246,9 +241,7 @@ class NativeDriver:
                 }
         task_params = {key: params[key] for key in ("client_type", "account_name") if key in params}
         result = self._run_task("StartUp", {**task_params, "start_game_enabled": False})
-        self._require_screen(
-            "Home",
-            "Home",
+        self._require_home(
             "StartUp completed without reaching the game home screen",
             error_code="GAME_HOME_UNVERIFIED",
             effect_may_have_occurred=True,
@@ -295,65 +288,15 @@ class NativeDriver:
             result["hybrid"] = state
         return result
 
-    def scan_operator_roster(self) -> dict:
-        if self.api.resource_profile != "full":
-            raise TacticsError("CAPABILITY_UNSUPPORTED", "OperBox requires a full MaaCore runtime")
-        if not self.api.roster_input_guard:
-            raise TacticsError("INPUT_GUARD_UNAVAILABLE", "OperBox requires the roster input guard")
-        self._require_screen("Home", "Home", "Open the game home screen before scanning")
-        # OperBox itself ignores navigation failure, so check the list before it can swipe.
-        self._require_screen(
-            "OperBox",
-            "OperBoxRoleTab",
-            "Could not open the unfiltered operator list from the game home screen",
-            effect_may_have_occurred=True,
-        )
-        final = None
-
-        def collect(event: dict) -> None:
-            nonlocal final
-            envelope = event["details"]
-            if event["message"] == 20003 and envelope.get("what") == "OperBoxInfo":
-                details = envelope.get("details")
-                if isinstance(details, dict) and details.get("done") is True:
-                    final = details
-
-        result = self._run_task("OperBox", {}, collect)
-        rows = final.get("own_opers") if final is not None else None
-        try:
-            if final is None:
-                raise TacticsError("ROSTER_DATA_INVALID", "OperBox did not send a final result")
-            if not isinstance(rows, list) or any(
-                not isinstance(row, dict) or row.get("own") is not True for row in rows
-            ):
-                raise TacticsError("ROSTER_DATA_INVALID", "Invalid OperBox ownership records")
-            operators = normalize_operators(rows)
-        except TacticsError as error:
-            raise TacticsError(
-                error.code,
-                str(error),
-                effect_may_have_occurred=True,
-                details={"native_task_outcome": result["native_task_outcome"]},
-            ) from error
-        self._require_screen(
-            "OperBoxRoleTab",
-            "OperBoxRoleTab",
-            "The operator list was lost during the scan",
-            effect_may_have_occurred=True,
-        )
-        return {"native_task_outcome": result["native_task_outcome"], "operators": operators}
-
-    def _require_screen(
+    def _require_home(
         self,
-        task: str,
-        marker: str,
         message: str,
         *,
-        error_code: str = "ROSTER_SCAN_PRECONDITION",
+        error_code: str,
         effect_may_have_occurred: bool = False,
     ) -> None:
         try:
-            result = self._run_task("Custom", {"task_names": [task]})
+            result = self._run_task("Custom", {"task_names": ["Home"]})
         except TacticsError as error:
             if error.code != "NATIVE_TASK_FAILED":
                 raise
@@ -362,7 +305,7 @@ class NativeDriver:
             # The Stop node emits SubTaskStart after recognition and before stopping.
             if any(
                 event["message"] == 20001
-                and event["details"].get("details", {}).get("task") == marker
+                and event["details"].get("details", {}).get("task") == "Home"
                 for event in result["events"]
             ):
                 return
@@ -490,8 +433,6 @@ def _serve(connection, directory: Path) -> None:
                     value = driver.start_battle()
                 elif command == "start_game":
                     value = driver.start_game(arguments)
-                elif command == "scan_operator_roster":
-                    value = driver.scan_operator_roster()
                 elif command == "execute_copilot":
                     value = driver.execute_copilot(
                         arguments["document"],

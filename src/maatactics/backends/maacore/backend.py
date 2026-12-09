@@ -118,7 +118,6 @@ class MaaCoreBackend:
             "execute_copilot",
             "start_battle",
             "start_game",
-            "scan_operator_roster",
             "toggle_battle_pause",
             "toggle_battle_speed",
             "hybrid_control",
@@ -229,9 +228,6 @@ class MaaCoreBackend:
             return await activate(startup)
         finally:
             await startup.close()
-
-    async def scan_operator_roster(self) -> dict:
-        return await self._rpc("scan_operator_roster")
 
     async def validate_copilot(self, document: dict) -> dict:
         return await validate_isolated(self.profile, document, self.data_root)

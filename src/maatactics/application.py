@@ -15,7 +15,6 @@ from maatactics.device_service import DeviceUseCases
 from maatactics.domain import Session, Snapshot, TacticsError
 from maatactics.ports import BattleBackend
 from maatactics.roster import RosterStore
-from maatactics.roster_service import get_operator_roster, scan_operator_roster
 from maatactics.session_coordinator import SessionCoordinator
 
 
@@ -31,9 +30,7 @@ class TacticsService:
     ):
         self.limits_enabled = limits_enabled
         self.coordinator = SessionCoordinator()
-        self.devices = DeviceUseCases(
-            self.coordinator, backend_factory, profiles, roster_enabled=data_root is not None
-        )
+        self.devices = DeviceUseCases(self.coordinator, backend_factory, profiles)
         self._rates: dict[str, deque] = defaultdict(deque)
         self.battle = BattleUseCases(
             self.coordinator, capture_interval=capture_interval, rate=self._rate
@@ -89,7 +86,9 @@ class TacticsService:
                 else {"schema_version": "1.0", "status": "no_session"}
             )
         if kind == "get_operator_roster":
-            return get_operator_roster(self.rosters, args["account_key"])
+            if self.rosters is None:
+                raise TacticsError("ROSTER_NOT_FOUND", "No roster storage is configured")
+            return self.rosters.load(args["account_key"])
         session = coordinator.get_session(args["session_id"])
         if kind == "get_operation":
             self._rate("operation", 5)
@@ -110,11 +109,6 @@ class TacticsService:
             return self.copilot.start(session, args)
         if kind in HYBRID_TOOLS:
             return await self.copilot.handoff(session, kind, args)
-        if kind == "scan_operator_roster":
-            duplicate = coordinator.prepare_operation(session, kind, args)
-            if duplicate:
-                return duplicate
-            return scan_operator_roster(session, args, self.rosters, coordinator)
         raise TacticsError("CAPABILITY_UNSUPPORTED", f"Unsupported tool: {kind}")
 
     def _prune(self) -> None:
