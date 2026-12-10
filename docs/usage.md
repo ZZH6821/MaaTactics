@@ -24,6 +24,41 @@ uv run --locked pytest -q tests/test_mcp_protocol.py
 }
 ```
 
+## 桌面任务台
+
+在源码目录运行这两个命令，每条命令使用一个 PowerShell 窗口。Windows 上的 Python 3.12 需要包含 Tkinter。
+
+```powershell
+uv run --locked maatactics-service --mock
+```
+
+```powershell
+uv run --locked maatactics-gui
+```
+
+在任务台选择 `mock`，点击「启动游戏」将模拟画面切换到演习编队。选择并校验 `examples/copilot/1-7-exercise-smoke.json`，绑定关卡，刷新截图，核对后点击「开始演习」。模拟模式使用生成画面，可以验证提交、操作状态和取消流程。
+
+使用实机时，启动共享服务的参数改为 `--config configs/mumu.local.toml`，并按下文准备运行时。连接或唤醒后，在游戏内手动进入正确的演习编队。实机 Copilot 需要支持输入保护的 `battle-v1`。任务台在开始演习前重新截图并检查编队画面。关卡和干员仍由操作者核对。任务记录可查看错误、Copilot 最近报告的动作及尚在缓存的操作截图。
+
+### 与 Agent 共用设备
+
+共享服务默认监听本机 `127.0.0.1:18765`，在 `runtime/desktop.json` 写入连接凭据。GUI 与 MCP 客户端需使用同一份连接文件，配置中可使用绝对路径。连接文件含本地操作凭据，应保留在本机。
+
+```json
+{
+  "mcpServers": {
+    "maatactics": {
+      "command": "uv",
+      "args": ["--directory", "C:/path/to/MaaTactics", "run", "--locked", "maatactics-mcp", "--attach", "runtime/desktop.json"]
+    }
+  }
+}
+```
+
+从独立的 `--mock` 或 `--config` MCP 会话切换时，先断开原会话，再将 Agent 改为 `--attach`。两端共享同一个设备输入通道。发生占用时，界面显示执行状态，MCP 返回 `BUSY`。Agent 可以用 `list_operations` 查看近期回执或按 `session_id` 筛选。回执的 `source` 标记为 `gui` 或 `mcp`。
+
+「取消当前任务」和「停止设备输入」都通过现有服务提交停止操作，等待回执确认。游戏可能继续运行。关闭 GUI 或 Agent 不会停止共享服务中的任务。结束实机操作后，可以在 GUI 断开设备，再到服务窗口按 Ctrl+C 关闭共享服务。
+
 ## Windows 实机配置
 
 准备已安装国服《明日方舟》的 MuMu 实例、可用的 `adb.exe` 和兼容的 [MAA 安装](https://github.com/MaaAssistantArknights/MaaAssistantArknights/releases)。用 `adb devices -l` 查看连接地址。示例配置使用 `127.0.0.1:16384`，以本机实例实际地址为准。

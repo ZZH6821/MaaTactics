@@ -14,6 +14,8 @@ dependencies = ["mcp==2.3.0", "jsonschema>=4.23,<5", "pillow>=13.0,<14"]
 
 [project.scripts]
 maatactics-mcp = "maatactics.adapters.mcp.server:main"
+maatactics-service = "maatactics.adapters.local:main"
+maatactics-gui = "maatactics.adapters.desktop:main"
 maatactics-probe = "maatactics.backends.maacore.probe:main"
 maatactics-import-roster = "maatactics.adapters.roster_import:main"
 

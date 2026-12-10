@@ -89,6 +89,8 @@ class TacticsService:
             if self.rosters is None:
                 raise TacticsError("ROSTER_NOT_FOUND", "No roster storage is configured")
             return self.rosters.load(args["account_key"])
+        if kind == "list_operations":
+            return self.recent_operations(args.get("session_id"), args.get("limit", 20))
         session = coordinator.get_session(args["session_id"])
         if kind == "get_operation":
             self._rate("operation", 5)
@@ -110,6 +112,19 @@ class TacticsService:
         if kind in HYBRID_TOOLS:
             return await self.copilot.handoff(session, kind, args)
         raise TacticsError("CAPABILITY_UNSUPPORTED", f"Unsupported tool: {kind}")
+
+    def recent_operations(self, session_id: str | None = None, limit: int = 20) -> dict:
+        if session_id is None:
+            sessions = reversed(self.sessions.values())
+        else:
+            sessions = (self.coordinator.get_session(session_id),)
+        operations = []
+        for session in sessions:
+            for operation in reversed(session.operations.values()):
+                operations.append(operation.public())
+                if len(operations) >= limit:
+                    return {"schema_version": "1.0", "operations": operations}
+        return {"schema_version": "1.0", "operations": operations}
 
     def _prune(self) -> None:
         for sid in self.coordinator.prune():

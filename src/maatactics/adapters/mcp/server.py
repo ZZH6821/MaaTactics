@@ -6,7 +6,6 @@ import base64
 import json
 import logging
 import sys
-import tomllib
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -19,8 +18,9 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
 from maatactics import __version__
+from maatactics.adapters.local import LocalClient
+from maatactics.adapters.runtime import create_service
 from maatactics.application import TacticsService
-from maatactics.backends.mock import MockBackend
 from maatactics.domain import TacticsError
 
 DESCRIPTIONS = {
@@ -39,6 +39,7 @@ DESCRIPTIONS = {
     "retreat_operator": "Attempt retreat by coordinate or, with a persistent runtime, operator name; verify screenshots.",
     "use_skill": "Try one skill by coordinate or persistent operator name without unbounded readiness waits.",
     "get_operation": "Read an accepted operation result and evidence IDs without issuing device input.",
+    "list_operations": "List recent operation receipts from the GUI and MCP, optionally for one session.",
     "cancel_operation": "Request cooperative cancellation; issued inputs cannot be rolled back.",
     "stop_operations": "Stop new inputs and invalidate tactical context; game may continue running.",
     "pause_battle": "Ensure the battle is paused, using before/after visual verification; refuses unknown UI.",
@@ -92,8 +93,13 @@ def input_schemas() -> dict[str, dict]:
     return result
 
 
-def create_server(service: TacticsService) -> Server:
+def create_server(service: TacticsService | LocalClient) -> Server:
     schemas = input_schemas()
+
+    async def resource(uri: str) -> tuple[str, str | bytes]:
+        if isinstance(service, LocalClient):
+            return await service.read_resource(uri)
+        return service.read_resource(uri)
 
     async def list_tools(_context, _params):
         readonly = {
@@ -101,6 +107,7 @@ def create_server(service: TacticsService) -> Server:
             "get_screenshot",
             "get_battle_state",
             "get_operation",
+            "list_operations",
             "get_copilot_progress",
             "get_deployable_operators",
             "get_deployed_operators",
@@ -158,7 +165,7 @@ def create_server(service: TacticsService) -> Server:
                 types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False))
             ]
             if params.name == "get_screenshot":
-                _, png = service.read_resource(data["image_uri"])
+                _, png = await resource(data["image_uri"])
                 content.append(
                     types.ImageContent(
                         type="image",
@@ -179,13 +186,18 @@ def create_server(service: TacticsService) -> Server:
         resources = [
             types.Resource(name="about", uri="maatactics://about", mime_type="application/json")
         ]
-        if service.current_session_id:
+        session_id = (
+            (await service.call("get_session_status", {})).get("session_id")
+            if isinstance(service, LocalClient)
+            else service.current_session_id
+        )
+        if session_id:
             for endpoint in ("status", "state"):
                 resources.append(
                     types.Resource(
                         name=endpoint,
                         mime_type="application/json",
-                        uri=f"maatactics://sessions/{service.current_session_id}/{endpoint}",
+                        uri=f"maatactics://sessions/{session_id}/{endpoint}",
                     )
                 )
         return types.ListResourcesResult(resources=resources)
@@ -235,7 +247,7 @@ def create_server(service: TacticsService) -> Server:
 
     async def read_resource(_context, params):
         try:
-            mime, value = service.read_resource(str(params.uri))
+            mime, value = await resource(str(params.uri))
         except TacticsError as error:
             raise MCPError(-32002, str(error), data=error.to_dict()) from None
         if isinstance(value, bytes):
@@ -260,14 +272,15 @@ def create_server(service: TacticsService) -> Server:
     )
 
 
-async def serve(service: TacticsService) -> None:
+async def serve(service: TacticsService | LocalClient) -> None:
     server = create_server(service)
     try:
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
-        with anyio.CancelScope(shield=True):
-            await service.close()
+        if isinstance(service, TacticsService):
+            with anyio.CancelScope(shield=True):
+                await service.close()
 
 
 def main() -> None:
@@ -277,19 +290,13 @@ def main() -> None:
         "--mock", action="store_true", help="Use generated fixtures; never opens a device"
     )
     mode.add_argument("--config", type=Path, help="Explicit local TOML device profiles")
+    mode.add_argument("--attach", type=Path, help="Connect to a shared local service endpoint file")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
-    if args.mock:
-        service = TacticsService(lambda: MockBackend(native_extensions=True), {"mock": {}})
-    else:
-        from maatactics.backends.maacore.backend import MaaCoreBackend
-
-        config = tomllib.loads(args.config.read_text(encoding="utf-8"))
-        profiles = config.get("devices", {})
-        if not profiles:
-            parser.error("config must contain at least one [devices.NAME] profile")
-        data_root = Path(config.get("data_root", "runtime")).resolve()
-        service = TacticsService(lambda: MaaCoreBackend(data_root), profiles, data_root=data_root)
+    try:
+        service = LocalClient(args.attach) if args.attach else create_service(args.config)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     asyncio.run(serve(service))
 
 

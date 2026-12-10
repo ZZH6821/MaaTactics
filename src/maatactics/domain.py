@@ -2,9 +2,12 @@
 
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+
+operation_source: ContextVar[str] = ContextVar("operation_source", default="mcp")
 
 
 def utc_now() -> str:
@@ -93,6 +96,7 @@ class Operation:
     result: dict[str, Any] = field(default_factory=dict)
     error: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
+    source: str = field(default_factory=operation_source.get)
 
     def public(self) -> dict[str, Any]:
         deadline = datetime.fromisoformat(self.accepted_at.replace("Z", "+00:00")) + timedelta(

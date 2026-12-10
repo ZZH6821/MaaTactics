@@ -8,6 +8,8 @@ MaaTactics 以本地 stdio MCP 服务运行。客户端提交设备操作和战�
 
 调用方向为 MCP 适配器 → `TacticsService` → 应用用例。用例通过 `SessionCoordinator` 校验与调度会话操作，并通过 `BattleBackend` 端口访问 Mock 或 MaaCore。真实设备路径再经进程间 RPC → `NativeDriver` → `MaaCoreABI` → MaaCore 原生任务与设备控制器。Worker 经 RPC 回传任务结果和进度事件，MCP 进程通过应用服务组织回执。
 
+桌面模式由 `maatactics-service` 持有同一个 `TacticsService`。`maatactics-gui` 和 `maatactics-mcp --attach` 通过带每次启动独立令牌的本机连接提交请求。两条入口使用同一份工具 Schema 和会话协调器。设备操作回执保留来源，`list_operations` 可查询两端的近期回执。[桌面任务台](usage.md#桌面任务台)
+
 | 代码 | 当前职责 |
 | --- | --- |
 | [MCP 适配器](../src/maatactics/adapters/mcp/server.py) · [工具 Schema](../src/maatactics/tool-input-schemas.json) | 注册工具及 Resources，校验工具参数结构，转换结构化结果、错误和图像内容。应用用例检查 Resource 归属，会话协调器管理截图缓存有效期。 |
