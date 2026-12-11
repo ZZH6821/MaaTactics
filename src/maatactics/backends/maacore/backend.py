@@ -294,17 +294,17 @@ class MaaCoreBackend:
             if self.process and self.process.is_alive():
                 try:
                     await asyncio.wait_for(self._rpc("close"), 0.5)
-                    await asyncio.to_thread(self.process.join, 0.15)
+                    # The close reply precedes teardown of the native runtime's global resources.
+                    async with asyncio.timeout(0.8):
+                        while self.process.is_alive():
+                            await asyncio.sleep(0.02)
                 except (TimeoutError, TacticsError, OSError):
                     pass
-                if self.process.is_alive():
-                    self.process.kill()
-                await asyncio.to_thread(self.process.join, 0.4)
         finally:
             if self.process:
                 if self.process.is_alive():
                     self.process.kill()
-                    self.process.join(0.1)
+                    self.process.join(0.4)
                 self.exit_code = self.process.exitcode
                 if not self.process.is_alive():
                     self.process.close()
