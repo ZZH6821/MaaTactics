@@ -130,6 +130,14 @@
       },
       "additionalProperties": false
     },
+    "list_operations": {
+      "type": "object",
+      "properties": {
+        "session_id": { "$ref": "#/$defs/id" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+      },
+      "additionalProperties": false
+    },
     "disconnect_device": {
       "$ref": "#/$defs/session_id_only"
     },

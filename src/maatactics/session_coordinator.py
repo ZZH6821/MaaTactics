@@ -12,6 +12,7 @@ from maatactics.domain import Operation, Session, Snapshot, TacticsError, utc_no
 from maatactics.ports import BattleBackend
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out"}
+BACKEND_CLOSE_TIMEOUT = 2
 TACTICAL = {"deploy_operator", "retreat_operator", "use_skill"}
 PAUSE_CONTROL = {"pause_battle", "resume_battle"}
 GAME_CONTROL = PAUSE_CONTROL | {"start_battle", "set_battle_speed"}
@@ -306,7 +307,7 @@ class SessionCoordinator:
             close = True
         if close:
             try:
-                await asyncio.wait_for(backend.close(), 1)
+                await asyncio.wait_for(backend.close(), BACKEND_CLOSE_TIMEOUT)
             except Exception:
                 pass
             session.connected = False
@@ -492,7 +493,7 @@ class SessionCoordinator:
                 if session.status != "closed":
                     await self._stop_session(session)
                     if operation.kind == "disconnect_device":
-                        await asyncio.wait_for(self.backend(session).close(), 1)
+                        await asyncio.wait_for(self.backend(session).close(), BACKEND_CLOSE_TIMEOUT)
                         session.connected = False
                         session.status = "closed"
                         session.closed_monotonic = time.monotonic()

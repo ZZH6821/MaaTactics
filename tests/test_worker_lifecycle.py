@@ -62,6 +62,47 @@ def progress_worker(connection, directory):
             return
 
 
+def slow_exit_worker(connection, _directory):
+    while True:
+        request = connection.recv()
+        connection.send({"id": request["id"], "result": {}})
+        if request["command"] == "close":
+            time.sleep(0.3)
+            return
+
+
+async def test_disconnect_allows_worker_teardown_after_close_reply(tmp_path, monkeypatch):
+    from maatactics.backends.maacore import backend as module
+
+    monkeypatch.setattr(module, "worker_main", slow_exit_worker)
+    library = tmp_path / library_name()
+    library.write_bytes(b"IPC fixture")
+    profile = {
+        "runtime_root": str(tmp_path),
+        "adb_path": sys.executable,
+        "expected_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+    }
+    backend = MaaCoreBackend(tmp_path / "workers")
+    service = TacticsService(lambda: backend, {"slow-exit": profile})
+    try:
+        connect = await service.call(
+            "connect_device", {"device_profile": "slow-exit", "request_id": "connect"}
+        )
+        await asyncio.wait_for(service.tasks[connect["operation_id"]], 5)
+        ref = {"session_id": connect["session_id"]}
+        assert (await service.call("get_session_status", ref))["connected"]
+
+        close = await service.call("disconnect_device", ref)
+        await asyncio.wait_for(service.tasks[close["operation_id"]], 5)
+        receipt = await service.call(
+            "get_operation", {**ref, "operation_id": close["operation_id"]}
+        )
+        assert receipt["lifecycle"] == "completed" and receipt["result"]["status"] == "closed"
+        assert backend.process is None and backend.exit_code == 0
+    finally:
+        await service.close()
+
+
 async def test_battle_worker_copies_prepared_avatar_cache(tmp_path, monkeypatch):
     from maatactics.backends.maacore import backend as module
 
