@@ -116,8 +116,8 @@ class Desktop:
         self.profile_picker.bind("<<ComboboxSelected>>", lambda _event: self.update_buttons())
         self.connect_button = self.button(device, "连接", lambda: self.connect("connect_device"))
         self.start_game_button = self.button(device, "启动游戏", lambda: self.connect("start_game"))
-        self.disconnect_button = self.button(
-            device, "断开", lambda: self.control("disconnect_device"), control=True
+        self.disconnect_button = ttk.Button(
+            device, text="断开", command=lambda: self.control("disconnect_device")
         )
         self.connect_button.grid(row=1, column=0, sticky="ew")
         self.start_game_button.grid(row=1, column=1, sticky="ew", padx=4)
@@ -155,10 +155,10 @@ class Desktop:
         tasks.pack(fill="both", expand=True, pady=(10, 0))
         task_buttons = ttk.Frame(tasks)
         task_buttons.pack(fill="x", pady=(0, 5))
-        self.cancel_button = self.button(task_buttons, "取消当前任务", self.cancel, control=True)
+        self.cancel_button = ttk.Button(task_buttons, text="取消当前任务", command=self.cancel)
         self.cancel_button.pack(side="left")
-        self.stop_button = self.button(
-            task_buttons, "停止设备输入", lambda: self.control("stop_operations"), control=True
+        self.stop_button = ttk.Button(
+            task_buttons, text="停止设备输入", command=lambda: self.control("stop_operations")
         )
         self.stop_button.pack(side="left", padx=6)
         table = ttk.Frame(tasks)
@@ -187,8 +187,8 @@ class Desktop:
     def close(self) -> None:
         self.open = False
 
-    def button(self, parent, text, action, *, control: bool = False) -> ttk.Button:
-        return ttk.Button(parent, text=text, command=lambda: self.submit(action, control=control))
+    def button(self, parent, text, action) -> ttk.Button:
+        return ttk.Button(parent, text=text, command=lambda: self.submit(action))
 
     def submit(self, action, *, control: bool = False) -> None:
         flag = "control_pending" if control else "request_pending"
@@ -404,16 +404,18 @@ class Desktop:
     async def connect(self, kind: str) -> None:
         await self.call(kind, {"device_profile": self.profile.get(), "request_id": new_id("gui")})
 
-    async def control(self, kind: str) -> None:
-        await self.call(kind, {"session_id": self.session["session_id"]})
+    def control(self, kind: str) -> None:
+        args = {"session_id": self.session["session_id"]}
+        self.submit(lambda: self.call(kind, args), control=True)
 
-    async def cancel(self) -> None:
+    def cancel(self) -> None:
         operation = self.active()
         if operation:
-            await self.call(
-                "cancel_operation",
-                {"session_id": operation["session_id"], "operation_id": operation["operation_id"]},
-            )
+            args = {
+                "session_id": operation["session_id"],
+                "operation_id": operation["operation_id"],
+            }
+            self.submit(lambda: self.call("cancel_operation", args), control=True)
 
     def pick_document(self) -> None:
         context = self.context()

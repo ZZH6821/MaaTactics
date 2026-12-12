@@ -13,6 +13,43 @@ from maatactics.backends.mock import MockBackend
 from maatactics.domain import TacticsError
 
 
+async def test_desktop_control_submissions_keep_targets_after_refresh(monkeypatch):
+    pytest.importorskip("tkinter")
+    from maatactics.adapters.desktop import Desktop
+
+    desktop = Desktop.__new__(Desktop)
+    desktop.session = {"session_id": "s-clicked", "active_operation_id": "op-clicked"}
+    desktop.operations = {
+        "op-clicked": {"session_id": "s-clicked", "operation_id": "op-clicked"},
+    }
+    scheduled = []
+    calls = []
+
+    def submit(action, *, control):
+        assert control
+        scheduled.append(action)
+
+    async def call(kind, args):
+        calls.append((kind, args))
+
+    monkeypatch.setattr(desktop, "submit", submit)
+    monkeypatch.setattr(desktop, "call", call)
+    desktop.cancel()
+    desktop.control("stop_operations")
+    desktop.control("disconnect_device")
+
+    desktop.session = {"session_id": "s-next", "active_operation_id": "op-next"}
+    desktop.operations = {"op-next": {"session_id": "s-next", "operation_id": "op-next"}}
+    for action in scheduled:
+        await action()
+
+    assert calls == [
+        ("cancel_operation", {"session_id": "s-clicked", "operation_id": "op-clicked"}),
+        ("stop_operations", {"session_id": "s-clicked"}),
+        ("disconnect_device", {"session_id": "s-clicked"}),
+    ]
+
+
 async def test_desktop_and_stdio_share_operations_and_device_input(tmp_path):
     backend = MockBackend(native_extensions=True, hang=True)
     service = TacticsService(lambda: backend, {"mock": {}})
